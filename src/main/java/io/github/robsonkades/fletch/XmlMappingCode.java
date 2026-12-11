@@ -111,6 +111,7 @@ public abstract class XmlMappingCode {
         ints(digest, mapping.stateNameOff);
         ints(digest, mapping.stateNameLen);
         ints(digest, mapping.stateText);
+        if (mapping.stateFragment != null) ints(digest, mapping.stateFragment);
         ints(digest, mapping.stateGroup);
         number(digest, mapping.bindings.length);
         number(digest, mapping.blob.length);

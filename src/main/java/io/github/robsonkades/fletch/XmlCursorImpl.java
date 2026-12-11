@@ -57,6 +57,7 @@ final class XmlCursorImpl implements XmlCursor {
 
     private static final int MISS = -2;
     private static final int LIVE = -1;
+    private static final String[] DOCUMENT_ELEMENT = new String[0];
 
     private final XmlCursorEngine eng;
     private final Ctx ctx;
@@ -136,7 +137,10 @@ final class XmlCursorImpl implements XmlCursor {
 
     @Override
     public <T> T child(final String name, final XmlExtractor<T> extractor) {
-        final int q = locate(name, null);
+        return extractChild(locate(name, null), extractor);
+    }
+
+    private <T> T extractChild(final int q, final XmlExtractor<T> extractor) {
         if (q == MISS) return null;
         if (q == LIVE) {
             final XmlCursorImpl child = new XmlCursorImpl(eng, ctx,
@@ -235,6 +239,19 @@ final class XmlCursorImpl implements XmlCursor {
             tag = new String(eng.b, nameS, nameE - nameS, StandardCharsets.UTF_8);
         }
         return tag;
+    }
+
+    @Override
+    public String elementXml() {
+        if (ctx.owner != this) throw new XmlException("Cursor used out of scope");
+        if (nameS < 0) return extractChild(locate(null, DOCUMENT_ELEMENT), Xml.elementXml());
+        final int end = eng.b[attrE - 1] == '/' ? attrE + 1
+                : eng.scanSubtree(attrE + 1, nameS, nameE, depth, true);
+        eng.selectFragment(nameS - 1, end);
+        ctx.pos = end;
+        endConsumed = true;
+        skip();
+        return new String(eng.valA, eng.valS, eng.valE - eng.valS, StandardCharsets.UTF_8);
     }
 
     @Override
@@ -470,6 +487,7 @@ final class XmlCursorImpl implements XmlCursor {
 
     private boolean matches(final String one, final String[] any, final int s, final int e) {
         if (one != null) return nameEq(one, s, e);
+        if (any == DOCUMENT_ELEMENT) return true;
         for (final String name : any) {
             if (nameEq(name, s, e)) return true;
         }

@@ -303,6 +303,20 @@ public interface XmlCursor {
     String name();
 
     /**
+     * Reads the entire current element, including its tags, and consumes its
+     * remaining children. On the outer cursor this selects the remaining document
+     * element. The returned String preserves source spelling after input decoding.
+     * Namespace declarations inherited from ancestors are outside the fragment.
+     *
+     * @return an independent XML String, or null on an exhausted document cursor
+     * @throws XmlException on a scanning error or if the fragment exceeds {@link XmlLimits#maxFragmentBytes()}
+     * @throws UnsupportedOperationException if an external cursor lacks access to the source XML
+     */
+    default String elementXml() {
+        throw new UnsupportedOperationException("This cursor does not support XML fragment extraction");
+    }
+
+    /**
      * Skips the current element and all its descendants, positioning the
      * scan after the matching end tag. The element's scope is
      * consumed: subsequent requests report absence.

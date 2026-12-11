@@ -105,6 +105,15 @@ public final class Xml {
     private Xml() {}
 
     /**
+     * Selects a complete element as a literal XML String. Use with child or
+     * children, or pass directly to extract to capture the document element.
+     * @return a reusable extractor for {@link XmlCursor#elementXml()}
+     */
+    public static XmlExtractor<String> elementXml() {
+        return XmlCursor::elementXml;
+    }
+
+    /**
      * Extracts a typed result from an XML {@link InputStream} in a single
      * forward pass.
      *

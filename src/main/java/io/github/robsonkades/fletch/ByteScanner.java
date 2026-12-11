@@ -17,6 +17,9 @@ package io.github.robsonkades.fletch;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -43,16 +46,21 @@ abstract class ByteScanner {
     static final int DEFAULT_WINDOW = 64 * 1024;
     static final int MAX_ATTRIBUTES = 1024;
     private static final int RETAIN = 1 << 20;
+    private static final int MAX_DECLARATION_BYTES = 4096;
 
     final int window;
 
     XmlLimits limits = XmlLimits.defaults();
     private long inputBytes;
+    private boolean asciiInput;
     private long elements;
     private long lastElementOffset = -1;
 
     // Verify end tags inside skipped subtrees instead of only counting them.
     boolean strictSkip;
+    // All nested captures share the prefix evicted from the oldest open fragment.
+    long fragmentStart = -1;
+    private byte[] fragmentPrefix;
     private int[] nameSpans = new int[32];
     private byte[] nameBytes;
     private int[] attributeSpans;
@@ -128,6 +136,7 @@ abstract class ByteScanner {
         }
         int shift = 0;
         if (keep > 0 && (keep == n || n == b.length)) {
+            if (fragmentStart >= 0) saveFragmentPrefix(keep);
             System.arraycopy(b, keep, b, 0, n - keep);
             n -= keep;
             base += keep;
@@ -197,7 +206,10 @@ abstract class ByteScanner {
             b[n] = (byte) one;
             read = 1;
         }
-        if (read > 0) inputBytes += read;
+        if (read > 0) {
+            if (asciiInput) validateAscii(n, n + read);
+            inputBytes += read;
+        }
         return read;
     }
 
@@ -241,6 +253,8 @@ abstract class ByteScanner {
      */
     final void releaseSource() {
         resetTokenScans();
+        fragmentStart = -1;
+        asciiInput = false;
         src = null;
         b = null;
         valA = null;
@@ -252,10 +266,49 @@ abstract class ByteScanner {
         limits = XmlLimits.defaults();
         if (io != null && io.length > RETAIN) io = null;
         if (trans != null && trans.length > RETAIN) trans = null;
+        if (fragmentPrefix != null && fragmentPrefix.length > RETAIN) fragmentPrefix = null;
         if (cook.length > RETAIN) cook = new byte[256];
         if (nameBytes != null && nameBytes.length > RETAIN) nameBytes = null;
         if (nameSpans.length > RETAIN / Integer.BYTES) nameSpans = new int[32];
         if (attributeSpans != null && attributeSpans.length > RETAIN / Integer.BYTES) attributeSpans = null;
+    }
+
+    /** Preserve only the part of this window belonging to the open fragment. */
+    private void saveFragmentPrefix(final int end) {
+        final int length = fragmentLength(fragmentStart, end);
+        final int from = (int) Math.max(0L, fragmentStart - base);
+        final int offset = (int) Math.max(0L, base - fragmentStart);
+        if (fragmentPrefix == null || fragmentPrefix.length < length) {
+            final long capacity = fragmentPrefix == null ? length : Math.max(length, 2L * fragmentPrefix.length);
+            final int size = (int) Math.min(capacity, limits.maxFragmentBytes);
+            fragmentPrefix = fragmentPrefix == null ? new byte[size] : Arrays.copyOf(fragmentPrefix, size);
+        }
+        System.arraycopy(b, from, fragmentPrefix, offset, end - from);
+    }
+
+    private int fragmentLength(final long start, final int end) {
+        final long length = base + end - start;
+        if (length > limits.maxFragmentBytes) {
+            throw new XmlException("XML fragment exceeds " + limits.maxFragmentBytes + " bytes (byte offset " + start + ")");
+        }
+        return (int) length;
+    }
+
+    /** Select the literal UTF-8 span into the same value slots used by text bindings. */
+    final void selectFragment(final long start, final int end) {
+        final int length = fragmentLength(start, end);
+        if (start >= base) {
+            valA = b;
+            valS = (int) (start - base);
+        } else {
+            saveFragmentPrefix(end);
+            valA = fragmentPrefix;
+            valS = (int) (start - fragmentStart);
+        }
+        valE = valS + length;
+        final int invalid = Utf8.invalidXml(valA, valS, valE, false);
+        if (invalid >= 0) throw new XmlException("Invalid UTF-8 or XML character data (byte offset "
+                + (start + invalid - valS) + ")");
     }
 
     // ------------------------------------------------------------------ encoding detection
@@ -268,37 +321,10 @@ abstract class ByteScanner {
         elements = 0;
         lastElementOffset = -1;
         checkInputSize(len);
-        int from = 0;
-        if (sniff && len >= 2) {
-            final int b0 = doc[0] & 0xFF;
-            final int b1 = doc[1] & 0xFF;
-            if (b0 == 0xFE && b1 == 0xFF) {
-                utf16(doc, 2, len, true);
-                return;
-            }
-            if (b0 == 0xFF && b1 == 0xFE) {
-                utf16(doc, 2, len, false);
-                return;
-            }
-            if (b0 == 0x00 && b1 == '<') {
-                utf16(doc, 0, len, true);
-                return;
-            }
-            if (b0 == '<' && b1 == 0x00) {
-                utf16(doc, 0, len, false);
-                return;
-            }
-        }
-        if (len >= 3 && (doc[0] & 0xFF) == 0xEF && (doc[1] & 0xFF) == 0xBB && (doc[2] & 0xFF) == 0xBF) {
-            from = 3;
-        }
-        if (sniff && declaresLatin1(doc, from, len)) {
-            latin1(doc, from, len);
-            return;
-        }
         this.b = doc;
         this.n = len;
-        this.scanFrom = from;
+        if (sniff) detectEncoding();
+        else scanFrom = utf8BomLength();
     }
 
     final void checkInputSize(final long length) {
@@ -340,104 +366,115 @@ abstract class ByteScanner {
         lastElementOffset = absolute;
     }
 
-    /** Streaming variant of {@link #prepare}: legacy encodings drain the stream first. */
-    final void sniffStream() {
-        int from = 0;
-        if (n >= 2) {
-            final int b0 = b[0] & 0xFF;
-            final int b1 = b[1] & 0xFF;
-            if (b0 == 0xFE && b1 == 0xFF) {
-                drainFully();
-                utf16(b, 2, n, true);
-                return;
-            }
-            if (b0 == 0xFF && b1 == 0xFE) {
-                drainFully();
-                utf16(b, 2, n, false);
-                return;
-            }
-            if (b0 == 0x00 && b1 == '<') {
-                drainFully();
-                utf16(b, 0, n, true);
-                return;
-            }
-            if (b0 == '<' && b1 == 0x00) {
-                drainFully();
-                utf16(b, 0, n, false);
-                return;
-            }
-        }
-        if (n >= 3 && (b[0] & 0xFF) == 0xEF && (b[1] & 0xFF) == 0xBB && (b[2] & 0xFF) == 0xBF) {
-            from = 3;
-        }
-        if (declaresLatin1(b, from, n)) {
-            drainFully();
-            latin1(b, from, n);
-            return;
-        }
-        this.scanFrom = from;
+    private int utf8BomLength() {
+        return n >= 3 && b[0] == (byte) 0xEF && b[1] == (byte) 0xBB && b[2] == (byte) 0xBF ? 3 : 0;
     }
 
-    /**
-     * Inspects the XML declaration's encoding pseudo-attribute. UTF-8 (and
-     * US-ASCII) return {@code false} — scan in place; Latin-1 returns
-     * {@code true}; anything else is rejected.
-     */
-    private boolean declaresLatin1(final byte[] a, final int from, final int lim) {
-        if (lim - from < 6 || a[from] != '<' || a[from + 1] != '?'
-                || a[from + 2] != 'x' || a[from + 3] != 'm' || a[from + 4] != 'l'
-                || (a[from + 5] & 0xFF) > ' ') {
-            return false;
+    /** Called after the initial stream read or directly on a fully buffered byte input. */
+    final void detectEncoding() {
+        scanFrom = utf8BomLength();
+        Charset utf16 = null;
+        int bom = 0;
+        if (n >= 2) {
+            if (b[0] == (byte) 0xFE && b[1] == (byte) 0xFF) {
+                utf16 = StandardCharsets.UTF_16BE;
+                bom = 2;
+            } else if (b[0] == (byte) 0xFF && b[1] == (byte) 0xFE) {
+                utf16 = StandardCharsets.UTF_16LE;
+                bom = 2;
+            } else if (b[0] == 0 && b[1] == '<') {
+                utf16 = StandardCharsets.UTF_16BE;
+            } else if (b[0] == '<' && b[1] == 0) {
+                utf16 = StandardCharsets.UTF_16LE;
+            }
         }
-        int end = Swar.memchr(a, from, Math.min(lim, from + 256), '>');
-        if (end < 0) {
-            end = Math.min(lim, from + 256);
+        if (utf16 != null) {
+            if (src != null) drainFully();
+            decodeUtf16(bom, utf16);
         }
-        final int e = indexOf(a, from + 5, end, ENCODING);
-        if (e < 0) {
-            return false;
+
+        final Charset declared = declaredEncoding();
+        if (declared == null) return;
+        if (utf16 != null) {
+            if (declared != utf16 && declared != StandardCharsets.UTF_16) {
+                throw fail("Encoding declaration conflicts with UTF-16 input", 0);
+            }
+        } else if (scanFrom != 0 && declared != StandardCharsets.UTF_8) {
+            throw fail("Encoding declaration conflicts with UTF-8 BOM", 0);
+        } else if (declared == StandardCharsets.US_ASCII) {
+            validateAscii(scanFrom, n);
+            asciiInput = true;
+        } else if (declared == StandardCharsets.ISO_8859_1) {
+            if (src != null) drainFully();
+            latin1(b, scanFrom, n);
+        } else if (declared != StandardCharsets.UTF_8) {
+            throw fail("Encoding declaration conflicts with input bytes", scanFrom);
         }
-        int j = e + ENCODING.length;
-        while (j < end && (a[j] & 0xFF) <= ' ') j++;
-        if (j >= end || a[j] != '=') {
-            return false;
+    }
+
+    private void validateAscii(final int start, final int end) {
+        for (int i = start; i < end; i++) {
+            if (b[i] < 0) throw fail("Non-ASCII byte in US-ASCII input", i);
         }
-        j++;
-        while (j < end && (a[j] & 0xFF) <= ' ') j++;
-        if (j >= end) {
-            return false;
+    }
+
+    /** Read through the declaration terminator before choosing a decoder. */
+    private Charset declaredEncoding() {
+        final int start = scanFrom;
+        if (n - start < 6 || b[start] != '<' || b[start + 1] != '?' || b[start + 2] != 'x'
+                || b[start + 3] != 'm' || b[start + 4] != 'l' || !xmlSpace(b[start + 5])) return null;
+        final int limit = start + MAX_DECLARATION_BYTES;
+        int search = start + 6;
+        int gt;
+        while ((gt = Swar.memchr(b, search, Math.min(n, limit), '>')) < 0) {
+            if (n >= limit) throw fail("XML declaration exceeds " + MAX_DECLARATION_BYTES + " bytes", start);
+            search = n;
+            if (more(0) < 0) throw fail("Unterminated XML declaration", start);
         }
-        final int q = a[j] & 0xFF;
-        if (q != '"' && q != '\'') {
-            return false;
+        if (b[gt - 1] != '?') throw fail("Malformed XML declaration", gt);
+        final int end = gt - 1;
+        Charset encoding = null;
+        int i = start + 5;
+        while (i < end) {
+            if (!xmlSpace(b[i])) throw fail("Malformed XML declaration", i);
+            while (i < end && xmlSpace(b[i])) i++;
+            if (i == end) break;
+            final int name = i;
+            while (i < end && b[i] >= 'a' && b[i] <= 'z') i++;
+            final boolean enc = Arrays.equals(b, name, i, ENCODING, 0, ENCODING.length);
+            if (!enc && !Arrays.equals(b, name, i, VERSION, 0, VERSION.length)
+                    && !Arrays.equals(b, name, i, STANDALONE, 0, STANDALONE.length)) {
+                throw fail("Unknown XML declaration attribute", name);
+            }
+            while (i < end && xmlSpace(b[i])) i++;
+            if (i == end || b[i++] != '=') throw fail("Malformed XML declaration", i);
+            while (i < end && xmlSpace(b[i])) i++;
+            if (i == end || (b[i] != '"' && b[i] != '\'')) throw fail("Malformed XML declaration", i);
+            final int value = i + 1;
+            i = Swar.memchr(b, value, end, b[i]);
+            if (i < 0) throw fail("Unterminated XML declaration attribute", value);
+            if (enc) {
+                if (encoding != null) throw fail("Duplicate encoding declaration", name);
+                encoding = encodingName(value, i);
+            }
+            i++;
         }
-        final int vs = ++j;
-        final int ve = Swar.memchr(a, j, end, q);
-        if (ve < 0) {
-            return false;
-        }
-        if (ciEquals(a, vs, ve, "utf-8") || ciEquals(a, vs, ve, "utf8")
-                || ciEquals(a, vs, ve, "us-ascii") || ciEquals(a, vs, ve, "ascii")) {
-            return false;
-        }
-        if (ciEquals(a, vs, ve, "iso-8859-1") || ciEquals(a, vs, ve, "iso8859-1")
-                || ciEquals(a, vs, ve, "latin-1") || ciEquals(a, vs, ve, "latin1")) {
-            return true;
-        }
-        throw new XmlException("Unsupported encoding: " + new String(a, vs, ve - vs, StandardCharsets.ISO_8859_1));
+        return encoding;
     }
 
     private static final byte[] ENCODING = "encoding".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] VERSION = "version".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] STANDALONE = "standalone".getBytes(StandardCharsets.US_ASCII);
 
-    private static int indexOf(final byte[] a, final int from, final int to, final byte[] pat) {
-        outer:
-        for (int i = from; i + pat.length <= to; i++) {
-            for (int k = 0; k < pat.length; k++) {
-                if (a[i + k] != pat[k]) continue outer;
-            }
-            return i;
-        }
-        return -1;
+    private Charset encodingName(final int s, final int e) {
+        if (ciEquals(b, s, e, "utf-8") || ciEquals(b, s, e, "utf8")) return StandardCharsets.UTF_8;
+        if (ciEquals(b, s, e, "us-ascii") || ciEquals(b, s, e, "ascii")) return StandardCharsets.US_ASCII;
+        if (ciEquals(b, s, e, "iso-8859-1") || ciEquals(b, s, e, "iso8859-1")
+                || ciEquals(b, s, e, "latin-1") || ciEquals(b, s, e, "latin1")) return StandardCharsets.ISO_8859_1;
+        if (ciEquals(b, s, e, "utf-16")) return StandardCharsets.UTF_16;
+        if (ciEquals(b, s, e, "utf-16le")) return StandardCharsets.UTF_16LE;
+        if (ciEquals(b, s, e, "utf-16be")) return StandardCharsets.UTF_16BE;
+        throw fail("Unsupported encoding: " + new String(b, s, e - s, StandardCharsets.ISO_8859_1), s);
     }
 
     private static boolean ciEquals(final byte[] a, final int s, final int e, final String lower) {
@@ -479,14 +516,16 @@ abstract class ByteScanner {
         this.scanFrom = 0;
     }
 
-    private void utf16(final byte[] doc, final int off, final int len, final boolean bigEndian) {
-        final String s = new String(doc, off, len - off,
-                bigEndian ? StandardCharsets.UTF_16BE : StandardCharsets.UTF_16LE);
-        final byte[] u = s.getBytes(StandardCharsets.UTF_8);
-        this.b = u;
-        this.n = u.length;
-        this.base = 0;
-        this.scanFrom = 0;
+    private void decodeUtf16(final int bom, final Charset charset) {
+        final ByteBuffer encoded = ByteBuffer.wrap(b, bom, n - bom);
+        try {
+            // CharsetDecoder defaults to REPORT for malformed and unmappable input.
+            b = charset.newDecoder().decode(encoded).toString().getBytes(StandardCharsets.UTF_8);
+        } catch (CharacterCodingException ex) {
+            throw new XmlException("Malformed " + charset.name() + " input (byte offset " + encoded.position() + ")", ex);
+        }
+        n = b.length;
+        scanFrom = 0;
     }
 
     // ------------------------------------------------------------------ leaf text
@@ -975,9 +1014,14 @@ abstract class ByteScanner {
      * every end tag is verified against the complete start-tag name.
      * The enclosing name span is copied before the first window refill.
      */
-    final int skipSubtree(int i, final int nameStart, final int nameEnd, final int depth) {
+    final int skipSubtree(final int i, final int nameStart, final int nameEnd, final int depth) {
+        return scanSubtree(i, nameStart, nameEnd, depth, strictSkip || fragmentStart >= 0);
+    }
+
+    final int scanSubtree(int i, final int nameStart, final int nameEnd, final int depth,
+                          final boolean verifyNames) {
         int d = 1;
-        if (strictSkip) {
+        if (verifyNames) {
             pushName(0, nameStart, nameEnd);
         }
         while (d > 0) {
@@ -995,7 +1039,7 @@ abstract class ByteScanner {
             }
             final int c = b[i + 1] & 0xFF;
             if (c == '/') {
-                if (strictSkip || limits.maxNameBytes != Integer.MAX_VALUE) {
+                if (verifyNames || limits.maxNameBytes != Integer.MAX_VALUE) {
                     int s, e, nx;
                     while (true) {
                         s = i + 2;
@@ -1009,7 +1053,7 @@ abstract class ByteScanner {
                         i -= sh;
                     }
                     d--;
-                    if (strictSkip && !stackNameMatches(d, s, e)) throw fail("Mismatched end tag", i);
+                    if (verifyNames && !stackNameMatches(d, s, e)) throw fail("Mismatched end tag", i);
                     i = nx;
                 } else {
                     int j = i + 2;
@@ -1037,9 +1081,10 @@ abstract class ByteScanner {
                     s = i + 1;
                     e = nameEnd(s);
                 }
+                if (verifyNames && s == e) throw fail("Invalid markup", i);
                 checkElement(depth + d, i);
                 if (b[gt - 1] != '/') {
-                    if (strictSkip) {
+                    if (verifyNames) {
                         pushName(d, s, e);
                     }
                     d++;

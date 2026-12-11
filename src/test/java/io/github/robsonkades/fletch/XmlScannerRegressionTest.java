@@ -31,6 +31,73 @@ class XmlScannerRegressionTest {
                 .text(path, (d, v) -> d[0] = v.asString()).build(d -> d[0]);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"<r><v>one</v></r>", "<r/>", "<text>one</text>", "<other/>", "<other><v/></other>"})
+    void everyRootShapeOwnsExactlyOneMappingDraft(final String root) {
+        final var plan = Xml.mapping(Object::new)
+                .text("/r/v", (draft, value) -> {})
+                .text("/text", (draft, value) -> {})
+                .elementXml("/next", (draft, xml) -> fail("a second root reached a binding"))
+                .build(draft -> "ok");
+        final String single = "<?pi before?>" + root + "<!--after--><?pi after?>";
+        assertEquals("ok", Xml.extract(single, plan));
+        final String extra = single + "<next/>";
+        assertThrows(XmlException.class, () -> Xml.extract(extra, plan));
+        assertThrows(XmlException.class, () -> Xml.extract(bytes(extra), plan));
+        assertThrows(XmlException.class, () -> Xml.extract(new XmlMappingTest.Drip(bytes(extra), 7), plan));
+    }
+
+    @Test
+    void declarationLimitIncludesTheTerminatorAndWorksAcrossRefills() {
+        final String decl = "<?xml version='1.0' encoding='ISO-8859-1'?>";
+        final String padded = decl.replace(" encoding", " ".repeat(4096 - decl.length()) + " encoding");
+        final String xml = padded + "<r><v>São</v></r>";
+        final byte[] input = xml.getBytes(StandardCharsets.ISO_8859_1);
+        assertEquals("São", Xml.extract(input, VALUE));
+        assertEquals("São", Xml.extract(new XmlMappingTest.Drip(input, 7), mapping("/r/v")));
+        assertInvalidEncoding(xml.replace("?>", " ?>").getBytes(StandardCharsets.ISO_8859_1));
+        assertInvalidEncoding(bytes(padded.replace("ISO-8859-1", "NOT-A-CODE") + "<r/>"));
+        assertInvalidEncoding(bytes("<?xml version='1.0' encoding='UTF-8'"));
+    }
+
+    @Test
+    void asciiIsCheckedAcrossStreamRefillsAndResetBetweenDocuments() {
+        final String ascii = "<?xml version='1.0' encoding='US-ASCII'?>";
+        final String xml = "<r>" + " ".repeat(70_000) + "<v>café</v></r>";
+        final byte[] invalid = bytes(ascii + xml);
+        assertInvalidEncoding(invalid);
+        try (var session = mapping("/r/v").openSession()) {
+            assertThrows(XmlException.class, () -> session.extract(new ByteArrayInputStream(invalid)));
+            assertEquals("café", session.extract(new ByteArrayInputStream(bytes(xml))));
+            assertEquals("é", session.extract(bytes(ascii + "<r><v>&#233;</v></r>")));
+            assertEquals("café", session.extract(ascii + xml));
+        }
+    }
+
+    @Test
+    void utf16RejectsMalformedBytesAndConflictingDeclarations() {
+        for (final var charset : java.util.List.of(StandardCharsets.UTF_16LE, StandardCharsets.UTF_16BE)) {
+            final byte[] valid = "<r><v>�😀</v></r>".getBytes(charset);
+            assertEquals("�😀", Xml.extract(valid, VALUE));
+            assertInvalidEncoding(java.util.Arrays.copyOf(valid, valid.length - 1));
+            // A high surrogate followed by a closing tag is malformed in either byte order.
+            final byte[] malformed = "<r><v>x</v></r>".getBytes(charset);
+            final int offset = "<r><v>".length() * 2;
+            java.nio.ByteBuffer.wrap(malformed).order(charset == StandardCharsets.UTF_16BE
+                    ? java.nio.ByteOrder.BIG_ENDIAN : java.nio.ByteOrder.LITTLE_ENDIAN).putChar(offset, '\uD800');
+            assertInvalidEncoding(malformed);
+            assertInvalidEncoding("<?xml version='1.0' encoding='UTF-8'?><r/>".getBytes(charset));
+        }
+    }
+
+    private static void assertInvalidEncoding(final byte[] input) {
+        final XmlMapping<String> plan = mapping("/r/v");
+        assertThrows(XmlException.class, () -> Xml.extract(input, VALUE));
+        assertThrows(XmlException.class, () -> Xml.extract(new ByteArrayInputStream(input), VALUE));
+        assertThrows(XmlException.class, () -> Xml.extract(input, plan));
+        assertThrows(XmlException.class, () -> Xml.extract(new XmlMappingTest.Drip(input, 7), plan));
+    }
+
     @Test
     void leafEndTagsMustMatchBeyondTheFirstSixteenBytes() {
         final String xml = "<r><" + LONG_NAME + ">ok</abcdefghijklmnopB></r>";
