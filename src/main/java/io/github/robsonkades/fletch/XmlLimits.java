@@ -53,6 +53,7 @@ public final class XmlLimits {
     final int maxNameBytes;
     final int maxAttributesPerElement;
     final int maxTextBytes;
+    final int maxFragmentBytes;
 
     private XmlLimits(final Builder builder) {
         maxInputBytes = builder.maxInputBytes;
@@ -61,6 +62,7 @@ public final class XmlLimits {
         maxNameBytes = builder.maxNameBytes;
         maxAttributesPerElement = builder.maxAttributesPerElement;
         maxTextBytes = builder.maxTextBytes;
+        maxFragmentBytes = builder.maxFragmentBytes;
     }
 
     /**
@@ -129,6 +131,12 @@ public final class XmlLimits {
      */
     public int maxTextBytes() { return maxTextBytes; }
 
+    /**
+     * Returns the maximum UTF-8 size of one captured element, including its tags.
+     * @return the fragment byte limit (16 MiB by default)
+     */
+    public int maxFragmentBytes() { return maxFragmentBytes; }
+
     /** Mutable configuration builder; use one thread while constructing limits. */
     public static final class Builder {
         private long maxInputBytes = Long.MAX_VALUE;
@@ -137,6 +145,7 @@ public final class XmlLimits {
         private int maxNameBytes = Integer.MAX_VALUE;
         private int maxAttributesPerElement = 1024;
         private int maxTextBytes = 16 * 1024 * 1024;
+        private int maxFragmentBytes = 16 * 1024 * 1024;
 
         private Builder() {}
 
@@ -213,6 +222,18 @@ public final class XmlLimits {
                 throw new IllegalArgumentException("maxTextBytes must be between 0 and 16777216");
             }
             maxTextBytes = value;
+            return this;
+        }
+
+        /**
+         * Limits each elementXml result, including markup, after transcoding to UTF-8.
+         * @param value nonnegative maximum in bytes
+         * @return this builder
+         * @throws IllegalArgumentException if value is negative
+         */
+        public Builder maxFragmentBytes(final int value) {
+            if (value < 0) throw new IllegalArgumentException("maxFragmentBytes must be nonnegative");
+            maxFragmentBytes = value;
             return this;
         }
 

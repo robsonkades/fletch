@@ -174,12 +174,28 @@ not an arbitrary descendant. Enter each container to reach deeper values.
 | `name()` | Current element's raw tag name; `null` on the outer cursor before the root |
 | `child(name, extractor)` | Extracts the next remaining matching child; `null` if absent |
 | `children(name, extractor)` | Extracts all remaining matching children in document order; returns a mutable list, empty if absent |
+| `elementXml()` (unreleased) | Returns the current element as an independent XML String and consumes its remaining children |
 | `value(name, type)` | Consumes the next matching child and converts its text; `null` if absent, empty or blank |
 | `attribute(name, type)` | Reads an attribute of the current element; `null` if absent or empty; can be reread before or after child navigation |
 | `firstOf(type, names...)` | Consumes the first remaining matching alternative in document order; argument order does not set priority |
 | `exists(name)` — since 1.4.0 | Checks for a remaining matching child without consuming it; empty or blank elements count as present |
 | `valueWith`, `attributeWith`, `firstOfWith` — since 1.4.0 | Apply application conversion functions; see [custom conversions](#custom-conversions-presence-and-fallbacks) |
 | `skip()` | Discards remaining child content in the current scope; subsequent child reads report absence |
+
+Use `Xml.elementXml()` as an extractor for one element or a list:
+
+```java
+List<String> items = Xml.extract(xml, doc ->
+        doc.child("order", order -> order.children("item", Xml.elementXml())));
+```
+
+Each String includes the element's own tags, attributes, descendants, whitespace,
+comments, processing instructions, original entity spellings and CDATA delimiters.
+`<item/>` and `<item></item>` retain their distinct spellings. A direct
+`Xml.extract(xml, Xml.elementXml())` selects the document element. The XML
+declaration and surrounding comments are outside that fragment. Only namespace
+declarations present within the selected fragment are copied. An element that
+inherits a namespace may need that declaration when parsed on its own.
 
 Each child occurrence can be consumed once. Reading the same name twice reads
 two occurrences, rather than rereading the first. A failed lookup may scan to the
@@ -407,6 +423,8 @@ missing adjustment amount before adding it if the document contract requires one
 | Group `.text("product/sku", binding)` | Path relative to the current group |
 | Group `.attr("@sku", binding)` / `.attr("product@sku", binding)` | Attribute on the group itself / a descendant |
 | Group `.group(...)` and `.endGroup()` | Enter a nested repeating group and return to the enclosing builder |
+| `.elementXml(path, binding)` (unreleased) | Bind each occurrence as a literal XML String, including empty elements. Paths are absolute on the root builder and relative inside a group |
+| Group `.elementXml(binding)` (unreleased) | Bind the group's entire XML to its draft before the group commits |
 | `.required(path)` | Early-exit condition for an already declared, nongroup binding |
 | `.strictSkip()` | Also compare complete end-tag names in skipped subtrees |
 | `.build(finisher)` | Compile an immutable mapping |
@@ -421,6 +439,16 @@ append in your callback or use a group to collect repeated results. A mapping
 `firstOf` binds once per document, or once per occurrence of its enclosing group.
 Blank alternatives do not claim that binding. Empty groups still have their own
 draft and commit callback.
+
+For a list of XML fragments, declare
+`.elementXml("/order/item", (order, xml) -> order.itemsXml.add(xml))`.
+For typed items that also carry their XML, add
+`.elementXml((item, xml) -> item.xml = xml)` inside the existing item group.
+Attributes and nested groups bind normally. Fragment callbacks run at the
+element's closing tag (or at its empty-element tag). A capture may enclose
+other bindings, including other captures. Each path accepts one element value
+binding, so text and fragment bindings on the same path are rejected.
+Early exit finishes any enclosing open capture before returning.
 
 There are at most **64 bound fields** per mapping. A `firstOf` declaration uses one
 field shared by its alternatives. Duplicate targets, duplicate groups, a text
@@ -571,16 +599,25 @@ measure a session per batch against the pooled API for your workload.
 | UTF-8 / US-ASCII `InputStream` | Buffers the entire input | Scans through a reusable sliding window, initially 64 KiB |
 | ISO-8859-1 / UTF-16 bytes or stream | Buffers as needed and transcodes to UTF-8 before scanning | Buffers as needed and transcodes to UTF-8 before scanning |
 
-UTF-8 and US-ASCII are handled directly. ISO-8859-1 requires its XML encoding
-declaration. UTF-16 is detected from its byte-order mark or byte prefix. Other
-encodings are rejected. For an already decoded Java String, the input budget
-counts its UTF-8 representation.
+UTF-8 and US-ASCII are handled directly. Declared US-ASCII permits only 7-bit
+source bytes, including bytes fetched during stream read-ahead. ISO-8859-1
+requires its XML encoding declaration. UTF-16 is detected from its byte-order
+mark or byte prefix and is decoded strictly. Unsupported or conflicting
+encodings raise `XmlException`. For byte and stream inputs the XML declaration
+is limited to 4,096 bytes, including `<?xml` and `?>`, excluding any BOM,
+measured in UTF-8 after UTF-16 decoding. Java String inputs are already decoded
+and ignore the encoding declaration. Their input budget counts UTF-8 bytes.
 
 Fletch never closes the supplied stream. Use try-with-resources in your application.
 Mapping streams can read ahead and can stop before EOF after early exit. They do
 not provide framing for multiple concatenated documents; provide one document's
 bounded stream per extraction. Cursor streams are fully buffered even when the
 extractor needs only a field near the start.
+
+A mapping that runs to completion rejects a second document element before
+invoking bindings for it. Trailing comments, processing instructions and
+whitespace are accepted. A mapping that satisfies its `required()` conditions
+can still return before reading the remainder of the input.
 
 Sliding input storage does not imply constant total application memory. Selected
 values, result lists, remembered state, callbacks and transcoding have their own
@@ -600,6 +637,13 @@ defaults below. Builder setters and configuration accessors have the same names;
 | `maxNameBytes` | `Integer.MAX_VALUE` | Positive int; UTF-8 bytes in raw element/attribute names, including prefixes |
 | `maxAttributesPerElement` | `1,024` | `0..1,024`; every scanned start tag, including namespace declaration attributes |
 | `maxTextBytes` | `16,777,216` (16 MiB) | `0..16,777,216`; selected element content and every scanned attribute value, before decoding/trimming |
+| `maxFragmentBytes` (unreleased) | `16,777,216` (16 MiB) | Nonnegative int. UTF-8 bytes in each complete XML fragment, including markup, after transcoding |
+
+Mappings reading UTF-8 streams retain the bytes of open captures across window
+refills. Nested captures share this storage. A list of results keeps one String
+per occurrence. Fragment extraction checks matching end tags and XML characters
+and preserves entity references literally. The existing selective validation
+rules still apply to the rest of the document.
 
 For `maxTextBytes`, text, CDATA and descendant text within one selected value share
 the same budget. Markup is excluded. Entity spellings count their original bytes:

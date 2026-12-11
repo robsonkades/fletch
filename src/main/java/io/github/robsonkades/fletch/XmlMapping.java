@@ -131,6 +131,7 @@ public final class XmlMapping<T> {
     final int[] stateNameOff;
     final int[] stateNameLen;
     final int[] stateText;
+    final int[] stateFragment;
     final int[] stateGroup;
 
     final int[] attrBase;
@@ -166,6 +167,7 @@ public final class XmlMapping<T> {
         stateNameOff = source.stateNameOff;
         stateNameLen = source.stateNameLen;
         stateText = source.stateText;
+        stateFragment = source.stateFragment;
         stateGroup = source.stateGroup;
         attrBase = source.attrBase;
         attrCount = source.attrCount;
@@ -367,6 +369,18 @@ public final class XmlMapping<T> {
         }
 
         /**
+         * Supplies the complete literal XML of every matching element, including empty ones.
+         * The String is owned by the caller and subject to {@link XmlLimits#maxFragmentBytes()}.
+         * @param path absolute element path
+         * @param binding receives the draft and XML at the closing tag
+         * @return this builder
+         */
+        public Builder<D> elementXml(final String path, final BiConsumer<D, String> binding) {
+            spec.addFragment(Spec.elemSteps(path, true), -1, binding);
+            return this;
+        }
+
+        /**
          * Binds an attribute value. The path names the element and the
          * attribute after {@code @}, e.g. {@code /order@id}.
          *
@@ -498,6 +512,27 @@ public final class XmlMapping<T> {
         }
 
         /**
+         * Captures this group's complete XML after its children bind and before group commit.
+         * @param binding receives the group draft and an independent XML String
+         * @return this group builder
+         */
+        public GroupBuilder<G, P> elementXml(final BiConsumer<G, String> binding) {
+            spec.addFragment(base, idx, binding);
+            return this;
+        }
+
+        /**
+         * Captures each matching descendant as a literal XML String.
+         * @param path group-relative element path
+         * @param binding receives the group draft and XML
+         * @return this group builder
+         */
+        public GroupBuilder<G, P> elementXml(final String path, final BiConsumer<G, String> binding) {
+            spec.addFragment(Spec.concat(base, Spec.elemSteps(path, false)), idx, binding);
+            return this;
+        }
+
+        /**
          * Binds an attribute, relative to the group element: {@code @nItem}
          * addresses the group element itself, {@code prod@ean} a descendant.
          *
@@ -561,6 +596,7 @@ public final class XmlMapping<T> {
         final List<XmlBinding<?>> fields = new ArrayList<>();
         final List<Integer> fieldGroup = new ArrayList<>();
         final Map<String, Integer> fieldByPath = new HashMap<>();
+        long fragmentMask;
         long onceMask;
         long requiredMask;
         boolean strictSkip;
@@ -583,6 +619,16 @@ public final class XmlMapping<T> {
             final int f = newField(binding, group);
             entries.add(new Entry(steps, null, f, group, display(steps, null)));
             fieldByPath.putIfAbsent(display(steps, null), f);
+        }
+
+        <D> void addFragment(final String[] steps, final int group, final BiConsumer<D, String> binding) {
+            Objects.requireNonNull(binding, "binding");
+            final XmlBinding<D> xml = (draft, value) -> binding.accept(draft, value.asString());
+            final int field = newField(xml, group);
+            fragmentMask |= 1L << field;
+            final String path = display(steps, null);
+            entries.add(new Entry(steps, null, field, group, path));
+            fieldByPath.putIfAbsent(path, field);
         }
 
         void addAttr(final String path, final boolean absolute, final String[] base, final int group,
@@ -717,6 +763,7 @@ public final class XmlMapping<T> {
         final List<String> attrNames = new ArrayList<>();
         final List<Integer> attrFields = new ArrayList<>();
         int text = -1;
+        int fragment = -1;
         int group = -1;
         int id = -1;
 
@@ -754,7 +801,11 @@ public final class XmlMapping<T> {
                 }
                 nd.attrNames.add(en.attr());
                 nd.attrFields.add(en.field());
+            } else if ((spec.fragmentMask & (1L << en.field())) != 0) {
+                if (nd.fragment >= 0 || nd.text >= 0) throw new XmlException("Duplicate element target: " + en.display());
+                nd.fragment = en.field();
             } else {
+                if (nd.fragment >= 0) throw new XmlException("Duplicate element target: " + en.display());
                 if (nd.text != -1) {
                     throw new XmlException("Duplicate text target: " + en.display());
                 }
@@ -768,7 +819,7 @@ public final class XmlMapping<T> {
         // A text target consumes its whole element, so it cannot also be a
         // container the mapping descends into.
         for (final Entry en : spec.entries) {
-            if (en.attr() == null) {
+            if (en.attr() == null && (spec.fragmentMask & (1L << en.field())) == 0) {
                 final Node nd = walk(root, en.steps());
                 if (!nd.children.isEmpty()) {
                     throw new XmlException("Text target must be a leaf path: " + en.display());
@@ -803,6 +854,7 @@ public final class XmlMapping<T> {
         stateNameOff = new int[n];
         stateNameLen = new int[n];
         stateText = new int[n];
+        stateFragment = spec.fragmentMask == 0 ? null : new int[n];
         stateGroup = new int[n];
         attrBase = new int[n];
         attrCount = new int[n];
@@ -820,6 +872,7 @@ public final class XmlMapping<T> {
         for (final Node nd : nodes) {
             final int s = nd.id;
             stateText[s] = nd.text;
+            if (stateFragment != null) stateFragment[s] = nd.fragment;
             stateGroup[s] = nd.group;
             transBase[s] = tHash.size();
             transCount[s] = nd.children.size();

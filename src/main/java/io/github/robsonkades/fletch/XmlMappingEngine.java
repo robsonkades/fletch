@@ -45,6 +45,8 @@ import java.util.Objects;
  * refills, so memory stays bounded by the largest single token — a tag, one
  * text value, a CDATA section or a comment — rather than by the document.
  * The window grows on demand for oversized tokens up to a 16&nbsp;MiB cap.
+ * XML fragment bindings additionally retain open fragment bytes across refills,
+ * bounded by {@link XmlLimits#maxFragmentBytes()}.
  *
  * <h2>Well-formedness checking</h2>
  * <p>On the traversed path (elements the mapping matches) end-tag names are
@@ -68,6 +70,8 @@ final class XmlMappingEngine<T> extends ByteScanner {
 
     // Matched-container state stack; stack[0] is the synthetic document state.
     private int[] stack = new int[32];
+    // Absolute starts, indexed by matched depth, only for mappings capturing XML.
+    private long[] fragmentStarts;
 
     // Draft stack: drafts[0] is the document draft, deeper entries are open groups.
     private Object[] drafts = new Object[8];
@@ -97,6 +101,7 @@ final class XmlMappingEngine<T> extends ByteScanner {
     XmlMappingEngine(final XmlMapping<T> mapping, final int window) {
         super(window);
         this.mapping = mapping;
+        if (mapping.stateFragment != null) fragmentStarts = new long[stack.length];
         this.strictSkip = mapping.strictSkip;
     }
 
@@ -144,8 +149,8 @@ final class XmlMappingEngine<T> extends ByteScanner {
 
     /**
      * Extracts from a stream, processing it through the engine's sliding
-     * window: memory stays bounded by the largest single token instead of
-     * the document size. The stream is <em>not</em> closed — lifecycle stays
+     * window. The scanner retains the current token and any open XML
+     * fragment. The stream is <em>not</em> closed — lifecycle stays
      * with the caller. ISO-8859-1 and UTF-16 streams are read fully and
      * transcoded, as their scan is not incremental.
      *
@@ -160,7 +165,7 @@ final class XmlMappingEngine<T> extends ByteScanner {
             while (n < 512 && n < limits.maxInputBytes && more(0) >= 0) {
                 // Fill enough of the window to sniff the prolog.
             }
-            sniffStream();
+            detectEncoding();
             return run(scanFrom);
         } finally {
             clearExtraction();
@@ -221,15 +226,18 @@ final class XmlMappingEngine<T> extends ByteScanner {
                     throw fail("Mismatched end tag", i);
                 }
                 final int g = mapping.stateGroup[st];
+                if (mapping.stateFragment != null && mapping.stateFragment[st] >= 0) {
+                    bindFragment(st, fragmentStarts[sp], nx);
+                }
                 if (g >= 0) commitGroup(g);
                 sp--;
-                if (sp == 0) break;
                 i = nx;
             } else if (c == '?') {
                 i = skipPi(i);
             } else if (c == '!') {
                 i = bang(i);
             } else {
+                if (sp == 0 && rootSeen) throw fail("Multiple root elements", i);
                 int s, e, gt;
                 while (true) {
                     s = i + 1;
@@ -252,26 +260,40 @@ final class XmlMappingEngine<T> extends ByteScanner {
                     i = selfClose ? gt + 1 : skipSubtree(gt + 1, s, e, sp + 1);
                 } else {
                     final int g = mapping.stateGroup[t];
+                    final boolean capture = mapping.stateFragment != null && mapping.stateFragment[t] >= 0;
+                    final long start = base + i;
+                    if (capture && fragmentStart < 0) fragmentStart = start;
                     if (g >= 0) beginGroup(g);
                     if (mapping.attrCount[t] != 0) bindAttrs(t, e, gt);
                     if (selfClose) {
+                        if (capture) bindFragment(t, start, gt + 1);
                         if (g >= 0) commitGroup(g);
                         i = gt + 1;
                     } else if (mapping.stateText[t] >= 0) {
                         i = leaf(t, mapping.stateText[t], gt + 1, sp + 1);
                     } else {
-                        if (++sp == stack.length) stack = Arrays.copyOf(stack, sp << 1);
+                        if (++sp == stack.length) {
+                            stack = Arrays.copyOf(stack, sp << 1);
+                            if (fragmentStarts != null) fragmentStarts = Arrays.copyOf(fragmentStarts, stack.length);
+                        }
                         stack[sp] = t;
+                        if (capture) fragmentStarts[sp] = start;
                         i = gt + 1;
                     }
                 }
             }
-            if (done) break;
+            if (done && fragmentStart < 0) break;
         }
         return mapping.finisher.apply(drafts[0]);
     }
 
     // ------------------------------------------------------------------ groups and binding
+
+    private void bindFragment(final int state, final long start, final int end) {
+        selectFragment(start, end);
+        if (fragmentStart == start) fragmentStart = -1;
+        bind(mapping.stateFragment[state], valA, valS, valE);
+    }
 
     private void beginGroup(final int g) {
         if (++draftTop == drafts.length) drafts = Arrays.copyOf(drafts, draftTop << 1);
