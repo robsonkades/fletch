@@ -86,8 +86,8 @@ import java.util.function.Supplier;
  * </ul>
  *
  * <h2>Error contract</h2>
- * <p>All parse failures surface as {@link XmlException} carrying the byte
- * offset of the failure in the source. I/O failures while reading an
+ * <p>Parse failures surface as {@link XmlException}. Diagnostic positions use
+ * scanner byte offsets or SAX line and column numbers when available. I/O failures while reading an
  * {@link InputStream} preserve the underlying {@code IOException} as the
  * cause. Value conversion failures propagate from the conversion itself
  * (e.g. {@link NumberFormatException}), exactly as documented on
@@ -103,6 +103,73 @@ public final class Xml {
     private static final AtomicReferenceArray<XmlCursorEngine> POOL = new AtomicReferenceArray<>(8);
 
     private Xml() {}
+
+    /**
+     * Validates one complete document with {@link XmlLimits#untrustedInput()}.
+     * @param xml encoded document bytes
+     * @throws XmlException if validation fails
+     */
+    public static void validate(final byte[] xml) {
+        validate(xml, XmlLimits.untrustedInput());
+    }
+
+    /**
+     * Validates through EOF with {@link XmlLimits#untrustedInput()}.
+     * @param input caller-owned stream, left open
+     * @throws XmlException if validation or reading fails
+     */
+    public static void validate(final InputStream input) {
+        validate(input, XmlLimits.untrustedInput());
+    }
+
+    /**
+     * Checks one complete XML 1.0 document with namespaces and explicit resource limits.
+     * DTDs and XInclude directives are forbidden. Validation performs no external
+     * resolution, schema loading, transformation or signature verification.
+     * Text limits cover the root's complete raw text and CDATA, including descendants.
+     * @param xml encoded document bytes
+     * @param limits resource limits for this document
+     * @throws XmlException on rejection, with the category available from {@link XmlException#reason()}
+     * @throws NullPointerException if either argument is null
+     */
+    public static void validate(final byte[] xml, final XmlLimits limits) {
+        new XmlValidator(limits, null).validate(Objects.requireNonNull(xml, "xml"));
+    }
+
+    /**
+     * Checks a document through EOF using the same policy as {@link #validate(byte[], XmlLimits)}.
+     * UTF-8 and US-ASCII stream through a scan window. Legacy encodings are buffered for transcoding.
+     * @param input caller-owned stream, consumed on success and left open
+     * @param limits resource limits for this document
+     * @throws XmlException on rejection or an input error
+     * @throws NullPointerException if either argument is null
+     */
+    public static void validate(final InputStream input, final XmlLimits limits) {
+        new XmlValidator(limits, null).validate(Objects.requireNonNull(input, "input"));
+    }
+
+    /**
+     * Validates a complete document and checks its element namespaces against the supplied policy.
+     * @param xml encoded document bytes
+     * @param limits resource limits for this document
+     * @param policy expected root and protected element names
+     * @throws XmlException if validation fails
+     */
+    public static void validate(final byte[] xml, final XmlLimits limits, final XmlNamespacePolicy policy) {
+        new XmlValidator(limits, Objects.requireNonNull(policy, "policy")).validate(Objects.requireNonNull(xml, "xml"));
+    }
+
+    /**
+     * Validates through EOF and checks element namespaces as in
+     * {@link #validate(byte[], XmlLimits, XmlNamespacePolicy)}.
+     * @param input caller-owned stream, left open
+     * @param limits resource limits for this document
+     * @param policy expected root and protected element names
+     * @throws XmlException if validation or reading fails
+     */
+    public static void validate(final InputStream input, final XmlLimits limits, final XmlNamespacePolicy policy) {
+        new XmlValidator(limits, Objects.requireNonNull(policy, "policy")).validate(Objects.requireNonNull(input, "input"));
+    }
 
     /**
      * Selects a complete element as a literal XML String. Use with child or
@@ -322,9 +389,7 @@ public final class Xml {
     /**
      * Runs a compiled {@link XmlMapping} against an XML {@link InputStream}.
      * A UTF-8 or US-ASCII stream is processed through the mapping's sliding
-     * window, so memory stays bounded by the largest single token rather than
-     * the document size — this is the only entry point in the library that
-     * does not hold the whole document. ISO-8859-1 and UTF-16 streams are read
+     * window. ISO-8859-1 and UTF-16 streams are read
      * fully and transcoded first, as their scan is not incremental. The stream
      * is <em>not</em> closed — lifecycle stays with the caller.
      *

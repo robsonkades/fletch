@@ -108,45 +108,36 @@ Maven operation directly.
 
 ### Publication
 
-After preparation is merged, a maintainer dispatches **Release** on `master` with
-the intended version. The release job skips dispatches for other refs. Accepted
-version syntax is `major.minor.patch`, optionally
-followed by a suffix such as `-RC1`. The workflow:
+Dispatch **Release** on `master` with the intended version, such as `1.5.0`
+or `1.5.0-RC1`. The read-only verification job synchronizes the four POMs,
+runs the reactor on Java 17, and uploads the three core JARs. Its job summary
+records a SHA-256 digest covering the JARs and the synchronized POMs.
 
-1. Validates the version and rejects an existing `v<version>` tag.
-2. Synchronizes module versions and verifies the full reactor on Java 17.
-3. Commits any version change, creates the annotated version tag and pushes it.
-4. Signs and publishes the core to Maven Central, waiting for publication to finish.
-5. Creates a GitHub release with the core, source and Javadoc jars and generated
-   release notes based on merged changes. Maintainers can edit the release body
-   to add the prepared migration guidance.
+The publishing job runs on a fresh runner in the GitHub environment named
+`release`. It checks out the original dispatch commit, reconstructs the
+version-only POM edits, retrieves the artifact by its run-specific ID and
+checks the digest before signing. It signs the core JARs and POM, pushes the
+version commit and annotated tag atomically, uploads the signed bundle to
+Maven Central, and waits for publication before creating the GitHub release.
+The optional generator and example are distributed as source.
 
-The optional generator and example are source-built tools and are not deployed by
-this workflow. A build or merge alone does not publish a release.
+The workflow uses the existing `CENTRAL_USERNAME`, `CENTRAL_PASSWORD`,
+`MAVEN_GPG_PRIVATE_KEY` and `MAVEN_GPG_PASSPHRASE` secrets. Configure the
+`release` environment with the authorized reviewers and allow deployments
+from the `master` branch. Protect changes to the publishing workflow and
+its scripts on that branch.
 
-Repository secrets required by the workflow are `CENTRAL_USERNAME`,
-`CENTRAL_PASSWORD`, `MAVEN_GPG_PRIVATE_KEY` and `MAVEN_GPG_PASSPHRASE`. Credentials
-belong in repository secrets, not source files or command output.
+Repository-scoped secrets can also be referenced by other eligible workflows.
+When signing authority is narrower than repository write access, place the
+four secrets in the protected environment under the same names. The credential
+owner must supply their values directly in GitHub. Retire the repository copies
+after confirming the environment credentials work.
 
-The source-level branch check supplements repository permissions. If release and
-signing authority is narrower than repository write access, the repository owner
-must bind the release job to a protected GitHub environment with the appropriate
-reviewers and allowed branches, and restrict signing/publishing secrets to it.
-Maintain branch protection for `master` and review changes to release workflows.
-
-The publication plugin waits up to 30 minutes. A failure stops the workflow before
-GitHub release creation. Because the tag is pushed before publication, inspect the
-existing tag and Central deployment before retrying. The workflow rejects a version
-whose tag already exists; do not blindly rerun or replace a release tag. After
-success, verify the published artifacts and update the documented release status.
-
-The Central publishing plugin is pinned to `0.11.0`, which supports deployment
-`warnings` returned by the Portal API ([release notes](https://central.sonatype.org/publish/publish-portal-maven/#0110)).
-Older versions can fail while reading deployment status after uploading the bundle,
-even when Central completes publication. If the version is already published,
-finish the skipped GitHub release using the existing tag and the core, source and
-Javadoc jars downloaded from Maven Central. Do not deploy that version again or
-recreate its tag.
+The workflow records Central's deployment ID in its job summary. If a run stops
+after pushing the tag, check that deployment in the Portal before retrying.
+For a published version, finish the GitHub release with the existing tag and
+the verified core, source and Javadoc JARs. See the
+[Central Portal publishing API](https://central.sonatype.org/publish/publish-portal-api/).
 
 ## Reporting security issues
 

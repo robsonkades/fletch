@@ -1,18 +1,5 @@
 name: Release
 
-# Manually triggered release pipeline:
-#   1. synchronizes the core, generator and consumer versions
-#   2. builds and runs the full reactor test suite
-#   3. commits the version bump, tags it (v<version>) and pushes
-#   4. publishes signed artifacts to Maven Central and waits for publication to complete
-#   5. creates the GitHub Release with jars and generated release notes
-#
-# Required repository secrets:
-#   CENTRAL_USERNAME       - Sonatype Central Portal token username
-#   CENTRAL_PASSWORD       - Sonatype Central Portal token password
-#   MAVEN_GPG_PRIVATE_KEY  - ASCII-armored GPG private key used for signing
-#   MAVEN_GPG_PASSPHRASE   - passphrase of that key
-
 on:
   workflow_dispatch:
     inputs:
@@ -21,29 +8,32 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
 
 jobs:
-  release:
+  verify:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    env:
-      VERSION: ${{ inputs.version }}
+    outputs:
+      digest: ${{ steps.stage.outputs.digest }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Validate version
         run: |
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]; then
-            echo "::error::Invalid version '$VERSION' (expected e.g. 1.1.0 or 1.1.0-RC1)"
-            exit 1
-          fi
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$ ]]
+          git check-ref-format "refs/tags/v$VERSION"
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Fail if tag already exists
+      - name: Check tag availability
         run: |
-          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+          if git show-ref --verify --quiet "refs/tags/v$VERSION"; then
             echo "::error::Tag v$VERSION already exists"
             exit 1
           fi
@@ -52,48 +42,94 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-          cache: maven
-          server-id: central
-          server-username: CENTRAL_USERNAME
-          server-password: CENTRAL_PASSWORD
-          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
-          gpg-passphrase: MAVEN_GPG_PASSPHRASE
 
-      - name: Set release version
+      - name: Set release version and verify all modules
         run: |
-          mvn -B -ntp -f codegen/pom.xml \
-            org.codehaus.mojo:versions-maven-plugin:2.22.0:set \
+          mvn -B -ntp -f codegen/pom.xml org.codehaus.mojo:versions-maven-plugin:2.22.0:set \
             -DprocessAllModules=true "-DnewVersion=$VERSION" -DgenerateBackupPoms=false
+          mvn -B -ntp -f codegen/pom.xml verify -Dgpg.skip=true
 
-      - name: Build and test
-        run: mvn -B -ntp -f codegen/pom.xml verify -Dgpg.skip=true
-
-      - name: Commit version bump and tag
+      - name: Stage verified files
+        id: stage
         run: |
+          mkdir "$RUNNER_TEMP/verified"
+          cp "target/fletch-$VERSION.jar" "target/fletch-$VERSION-sources.jar" \
+            "target/fletch-$VERSION-javadoc.jar" "$RUNNER_TEMP/verified/"
+          digest=$(bash .github/scripts/release-digest.sh "$RUNNER_TEMP/verified")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Verified release digest: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        id: upload
+        with:
+          name: verified-core-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verified/
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+
+      - name: Reconstruct version bump and verify release digest
+        env:
+          VERIFIED_DIGEST: ${{ needs.verify.outputs.digest }}
+        run: |
+          # In each POM the first version element identifies this project or its reactor parent.
+          for pom in pom.xml codegen/{,generator/,example/}pom.xml; do
+            sed -i -E "0,/<version>[^<]+<\/version>/s|<version>[^<]+</version>|<version>$VERSION</version>|" "$pom"
+          done
+          actual=$(bash .github/scripts/release-digest.sh "$RUNNER_TEMP/verified")
+          [[ "$actual" == "$VERIFIED_DIGEST" ]]
+
+      - name: Sign verified core files
+        env:
+          RELEASE_GPG_PRIVATE_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          RELEASE_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+          CENTRAL_CONFIGURED: ${{ secrets.CENTRAL_USERNAME != '' && secrets.CENTRAL_PASSWORD != '' }}
+        run: |
+          [[ "$CENTRAL_CONFIGURED" == "true" ]] || { echo "::error::Missing Central credentials"; exit 1; }
+          bash .github/scripts/sign-release.sh "$RUNNER_TEMP/verified"
+
+      - name: Commit version bump and push annotated tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          poms=(pom.xml codegen/pom.xml codegen/generator/pom.xml codegen/example/pom.xml)
+          poms=(pom.xml codegen/{,generator/,example/}pom.xml)
           if ! git diff --quiet -- "${poms[@]}"; then
             git add -- "${poms[@]}"
             git commit -m "Release $VERSION"
           fi
           git tag -a "v$VERSION" -m "Release $VERSION"
-          git push origin HEAD "v$VERSION"
+          git push --atomic origin HEAD:refs/heads/master "refs/tags/v$VERSION"
 
-      - name: Publish to Maven Central and wait for completion
-        run: mvn -B -ntp deploy -DskipTests
+      - name: Publish verified bundle to Maven Central
         env:
-          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
-          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
-          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+          RELEASE_CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          RELEASE_CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: bash .github/scripts/publish-central.sh
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION" \
-            "target/fletch-$VERSION.jar" \
-            "target/fletch-$VERSION-sources.jar" \
-            "target/fletch-$VERSION-javadoc.jar" \
-            --title "v$VERSION" \
-            --generate-notes
+          cd "$RUNNER_TEMP/verified"
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            "fletch-$VERSION.jar" "fletch-$VERSION-sources.jar" "fletch-$VERSION-javadoc.jar" \
+            --title "v$VERSION" --generate-notes

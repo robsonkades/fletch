@@ -24,8 +24,8 @@ import java.io.Serial;
  * <p>Covers every failure mode — malformed documents, stream I/O errors and
  * unsupported type conversions — so callers handle one unchecked exception.
  *
- * <p>Parse failures carry the byte offset of the problem in the source
- * document in their message. When the failure originates in an underlying
+ * <p>Scanner diagnostics include a byte offset when available. SAX diagnostics
+ * during whole-document validation provide a line and column. When the failure originates in an underlying
  * I/O operation, the original exception is preserved as the
  * {@linkplain #getCause() cause}.
  */
@@ -34,6 +34,31 @@ public final class XmlException extends RuntimeException {
     @Serial
     private static final long serialVersionUID = -6782883390043410247L;
 
+    /** Machine-readable failure categories for whole-document validation. */
+    public enum Reason {
+        /** Invalid XML, namespace or encoding. */ INVALID_XML,
+        /** A document requested a prohibited feature. */ FORBIDDEN_FEATURE,
+        /** An element did not match the caller's namespace policy. */ NAMESPACE_MISMATCH,
+        /** A Fletch byte or structural limit was exceeded. */ LIMIT_EXCEEDED,
+        /** Reading the input failed. */ IO,
+        /** The validator could not enforce its configuration. */ CONFIGURATION,
+        /** An unclassified extraction or application error. */ OTHER
+    }
+
+    /** Failure category recorded by the originating operation. */
+    private final Reason reason;
+
+    XmlException(final Reason reason, final String message, final Throwable cause) {
+        super(message, cause);
+        this.reason = reason;
+    }
+
+    /**
+     * Identifies the failure without parsing the diagnostic message.
+     * @return the failure category, or OTHER for unclassified errors
+     */
+    public Reason reason() { return reason == null ? Reason.OTHER : reason; }
+
     /**
      * Creates an exception wrapping an underlying parser or I/O failure.
      *
@@ -41,7 +66,7 @@ public final class XmlException extends RuntimeException {
      * @param cause   the underlying exception
      */
     public XmlException(String message, Throwable cause) {
-        super(message, cause);
+        this(Reason.OTHER, message, cause);
     }
 
     /**
@@ -52,5 +77,6 @@ public final class XmlException extends RuntimeException {
      */
     public XmlException(String message) {
         super(message);
+        reason = Reason.OTHER;
     }
 }
