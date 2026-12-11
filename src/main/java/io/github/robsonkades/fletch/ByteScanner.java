@@ -144,7 +144,7 @@ abstract class ByteScanner {
         }
         if (n == b.length) {
             if (b.length >= MAX_TEXT) {
-                throw fail("Token exceeds " + MAX_TEXT + " bytes", 0);
+                throw limit("Token exceeds " + MAX_TEXT + " bytes", 0);
             }
             b = Arrays.copyOf(b, (int) Math.min(MAX_TEXT,
                     Math.min((long) b.length << 1, n + limits.maxInputBytes - inputBytes)));
@@ -159,7 +159,7 @@ abstract class ByteScanner {
             n += r;
             return shift;
         } catch (IOException e) {
-            throw new XmlException("Error reading XML stream", e);
+            throw new XmlException(XmlException.Reason.IO, "Error reading XML stream", e);
         }
     }
 
@@ -176,7 +176,7 @@ abstract class ByteScanner {
                 }
                 if (n == b.length) {
                     if (b.length >= MAX_ARRAY) {
-                        throw fail("Document exceeds the maximum supported size of 2 GiB", 0);
+                        throw limit("Document exceeds the maximum supported size of 2 GiB", 0);
                     }
                     b = Arrays.copyOf(b, (int) Math.min(MAX_ARRAY,
                             Math.min(b.length * 2L, n + limits.maxInputBytes - inputBytes)));
@@ -190,7 +190,7 @@ abstract class ByteScanner {
                 }
             }
         } catch (IOException e) {
-            throw new XmlException("Error reading XML stream", e);
+            throw new XmlException(XmlException.Reason.IO, "Error reading XML stream", e);
         }
         src = null;
     }
@@ -217,12 +217,12 @@ abstract class ByteScanner {
     private void probeInputEnd() {
         try {
             if (src.read() >= 0) {
-                throw new XmlException("Input exceeds " + limits.maxInputBytes
-                        + " bytes (byte offset " + inputBytes + ")");
+                throw new XmlException(XmlException.Reason.LIMIT_EXCEEDED, "Input exceeds " + limits.maxInputBytes
+                        + " bytes (byte offset " + inputBytes + ")", null);
             }
             eof = true;
         } catch (IOException e) {
-            throw new XmlException("Error reading XML stream", e);
+            throw new XmlException(XmlException.Reason.IO, "Error reading XML stream", e);
         }
     }
 
@@ -244,6 +244,15 @@ abstract class ByteScanner {
         inputBytes = 0;
         elements = 0;
         lastElementOffset = -1;
+    }
+
+    /** Initialize the scan window and check the byte encoding before parsing. */
+    final void beginEncodedStream(final InputStream input) {
+        beginStream(input);
+        while (n < 512 && n < limits.maxInputBytes && more(0) >= 0) {
+            // Fill the prefix used to recognize the XML prolog.
+        }
+        detectEncoding();
     }
 
     /**
@@ -329,13 +338,12 @@ abstract class ByteScanner {
 
     final void checkInputSize(final long length) {
         if (length > limits.maxInputBytes) {
-            throw new XmlException("Input exceeds " + limits.maxInputBytes + " bytes (byte offset 0)");
+            throw new XmlException(XmlException.Reason.LIMIT_EXCEEDED, "Input exceeds " + limits.maxInputBytes + " bytes (byte offset 0)", null);
         }
     }
 
-    /** Count String.getBytes(UTF_8)'s output before allocating it when bounded. */
+    /** Verify UTF-16 and count UTF-8 bytes before the String encoder can replace malformed input. */
     final void checkStringSize(final String xml) {
-        if (limits.maxInputBytes == Long.MAX_VALUE) return;
         checkInputSize(xml.length()); // Each UTF-16 code unit contributes at least one byte.
         long length = 0;
         for (int i = 0; i < xml.length(); i++) {
@@ -346,10 +354,10 @@ abstract class ByteScanner {
                     && Character.isLowSurrogate(xml.charAt(i + 1))) {
                 length += 4;
                 i++;
-            } else {
-                // Match the JDK encoder's one-byte replacement for an unpaired surrogate.
-                length += Character.isSurrogate(c) ? 1 : 3;
-            }
+            } else if (Character.isSurrogate(c)) {
+                throw new XmlException(XmlException.Reason.INVALID_XML,
+                        "Unpaired surrogate in XML input (UTF-16 index " + i + ")", null);
+            } else length += 3;
             checkInputSize(length);
         }
     }
@@ -357,11 +365,11 @@ abstract class ByteScanner {
     /** Called once a start tag is identified, before allocating its cursor or draft. */
     final void checkElement(final int depth, final int offset) {
         if (limits == XmlLimits.defaults()) return;
-        if (depth > limits.maxDepth) throw fail("Element depth exceeds " + limits.maxDepth, offset);
+        if (depth > limits.maxDepth) throw limit("Element depth exceeds " + limits.maxDepth, offset);
         if (limits.maxElements == Long.MAX_VALUE) return;
         final long absolute = base + offset;
         if (absolute <= lastElementOffset) return; // Cursor replay over already counted input.
-        if (elements == limits.maxElements) throw fail("Element count exceeds " + limits.maxElements, offset);
+        if (elements == limits.maxElements) throw limit("Element count exceeds " + limits.maxElements, offset);
         elements++;
         lastElementOffset = absolute;
     }
@@ -427,7 +435,7 @@ abstract class ByteScanner {
         int search = start + 6;
         int gt;
         while ((gt = Swar.memchr(b, search, Math.min(n, limit), '>')) < 0) {
-            if (n >= limit) throw fail("XML declaration exceeds " + MAX_DECLARATION_BYTES + " bytes", start);
+            if (n >= limit) throw limit("XML declaration exceeds " + MAX_DECLARATION_BYTES + " bytes", start);
             search = n;
             if (more(0) < 0) throw fail("Unterminated XML declaration", start);
         }
@@ -491,12 +499,21 @@ abstract class ByteScanner {
         return true;
     }
 
+    static int latin1OutputLength(final int inputLength, final int highBytes) {
+        final long length = (long) inputLength + highBytes;
+        if (length > MAX_ARRAY) {
+            throw new XmlException(XmlException.Reason.LIMIT_EXCEEDED,
+                    "Transcoded Latin-1 document exceeds " + MAX_ARRAY + " UTF-8 bytes", null);
+        }
+        return (int) length;
+    }
+
     private void latin1(final byte[] a, final int from, final int lim) {
         int extra = 0;
         for (int i = from; i < lim; i++) {
             if (a[i] < 0) extra++;
         }
-        final int out = (lim - from) + extra;
+        final int out = latin1OutputLength(lim - from, extra);
         if (trans == null || trans.length < out) {
             trans = new byte[Math.max(out, 1024)];
         }
@@ -522,7 +539,7 @@ abstract class ByteScanner {
             // CharsetDecoder defaults to REPORT for malformed and unmappable input.
             b = charset.newDecoder().decode(encoded).toString().getBytes(StandardCharsets.UTF_8);
         } catch (CharacterCodingException ex) {
-            throw new XmlException("Malformed " + charset.name() + " input (byte offset " + encoded.position() + ")", ex);
+            throw new XmlException(XmlException.Reason.INVALID_XML, "Malformed " + charset.name() + " input (byte offset " + encoded.position() + ")", ex);
         }
         n = b.length;
         scanFrom = 0;
@@ -617,17 +634,7 @@ abstract class ByteScanner {
     /** Spill a near-limit value so its closing markup need not fit beside it in the window. */
     private int readLongLeaf(final byte[] name, final int off, final int len, int start, final int depth) {
         cookLen = 0;
-        boolean nonWs = false;
-        int lt;
-        while ((lt = Swar.memchr(b, start, n, '<')) < 0) {
-            final int cut = safeCut(start, n);
-            nonWs |= appendPiece(start, cut);
-            final int sh = more(cut);
-            if (sh < 0) throw fail("Unexpected end of document", cut);
-            start = cut - sh;
-        }
-        nonWs |= appendPiece(start, lt);
-        endRun(0, nonWs);
+        final int lt = readTextRun(start);
         return readLeafMixed(name, off, len, lt, depth);
     }
 
@@ -719,21 +726,51 @@ abstract class ByteScanner {
                 }
                 i = gt + 1;
             }
-            // text run up to the next markup, streamed in safe pieces
-            final int mark = cookLen;
-            boolean nonWs = false;
-            int next;
-            while ((next = Swar.memchr(b, i, n, '<')) < 0) {
-                final int cut = safeCut(i, n);
-                nonWs |= appendPiece(i, cut);
-                final int sh = more(cut);
-                if (sh < 0) throw fail("Unexpected end of document", cut);
-                i = cut - sh;
-            }
-            nonWs |= appendPiece(i, next);
-            endRun(mark, nonWs);
-            i = next;
+            i = readTextRun(i);
         }
+    }
+
+    /** Consume a mixed-content text run without splitting references or UTF-8 sequences. */
+    private int readTextRun(int start) {
+        final int mark = cookLen;
+        boolean nonWs = false;
+        while (true) {
+            final int next = Swar.memchr2(b, start, n, '<', '&');
+            if (next < 0) {
+                final int cut = safeCut(start, n);
+                nonWs |= appendPiece(start, cut);
+                final int shift = more(cut);
+                if (shift < 0) throw fail("Unexpected end of document", cut);
+                start = cut - shift;
+            } else {
+                nonWs |= appendPiece(start, next);
+                if (b[next] == '<') {
+                    endRun(mark, nonWs);
+                    return next;
+                }
+                final int before = cookLen;
+                start = readReference(next);
+                nonWs |= !allWs(cook, before, cookLen);
+            }
+        }
+    }
+
+    /** Keep the current reference across refills, searching only newly arrived bytes. */
+    private int readReference(int amp) {
+        int scan = amp + 1;
+        int end;
+        while ((end = Swar.memchr2(b, scan, n, ';', '<')) < 0) {
+            checkRemainingText(n - amp, amp);
+            scan = n;
+            final int shift = more(amp);
+            if (shift < 0) throw fail("Unterminated entity reference", amp);
+            amp -= shift;
+            scan -= shift;
+        }
+        if (b[end] != ';') throw fail("Unterminated entity reference", amp);
+        countText(end + 1 - amp, amp);
+        ensureCook(cookLen + 1);
+        return entity(amp, end + 1);
     }
 
     private void setCookedTrimmed() {
@@ -763,7 +800,7 @@ abstract class ByteScanner {
     }
 
     /**
-     * Preserves entity references, CRLF, UTF-8 sequences and possible CDATA
+     * Preserves CRLF, UTF-8 sequences and possible CDATA
      * terminators across a window refill.
      */
     private int safeCut(final int s, final int e) {
@@ -780,15 +817,6 @@ abstract class ByteScanner {
         final int leadByte = b[lead] & 0xFF;
         final int width = leadByte >= 0xF0 ? 4 : leadByte >= 0xE0 ? 3 : leadByte >= 0xC0 ? 2 : 1;
         if (e - lead < width) cut = Math.min(cut, lead);
-        final int floor = Math.max(s, e - 11);
-        for (int j = cut - 1; j >= floor; j--) {
-            final int c = b[j] & 0xFF;
-            if (c == '&') {
-                cut = j;
-                break;
-            }
-            if (c == ';') break;
-        }
         return cut;
     }
 
@@ -839,12 +867,12 @@ abstract class ByteScanner {
      * DTDs are unsupported by design.
      */
     private int entity(final int amp, final int limit) {
-        final int semi = Swar.memchr(b, amp + 1, Math.min(limit, amp + 12), ';');
+        final int semi = Swar.memchr(b, amp + 1, limit, ';');
         if (semi < 0) throw fail("Malformed entity reference", amp);
         final int len = semi - amp - 1;
         if (len >= 2 && b[amp + 1] == '#') {
             int cp = 0;
-            if (b[amp + 2] == 'x' || b[amp + 2] == 'X') {
+            if (b[amp + 2] == 'x') {
                 if (len < 3) throw fail("Malformed character reference", amp);
                 for (int j = amp + 3; j < semi; j++) {
                     final int d = hexDigit(b[j] & 0xFF);
@@ -879,7 +907,7 @@ abstract class ByteScanner {
         } else if (len == 4 && c1 == 'a' && b[amp + 2] == 'p' && b[amp + 3] == 'o' && b[amp + 4] == 's') {
             cook[cookLen++] = '\'';
         } else {
-            throw fail("Undeclared entity: " + new String(b, amp + 1, len, StandardCharsets.UTF_8), amp);
+            throw fail("Undeclared entity", amp);
         }
         return semi + 1;
     }
@@ -916,7 +944,7 @@ abstract class ByteScanner {
     }
 
     final void checkTextSize(final int length, final int offset) {
-        if (length > limits.maxTextBytes) throw fail("Text value exceeds " + limits.maxTextBytes + " bytes", offset);
+        if (length > limits.maxTextBytes) throw limit("Text value exceeds " + limits.maxTextBytes + " bytes", offset);
     }
 
     final void validateXmlBytes(final int start, final int end, final boolean characterData) {
@@ -930,7 +958,7 @@ abstract class ByteScanner {
     }
 
     private void checkRemainingText(final int length, final int offset) {
-        if (length > limits.maxTextBytes - textBytes) throw fail("Text value exceeds " + limits.maxTextBytes + " bytes", offset);
+        if (length > limits.maxTextBytes - textBytes) throw limit("Text value exceeds " + limits.maxTextBytes + " bytes", offset);
     }
 
     final boolean nameMatches(final byte[] expected, final int off, final int len, final int s, final int e) {
@@ -1222,7 +1250,7 @@ abstract class ByteScanner {
             if (c == '>' || c == '/' || c == '=' || c <= ' ') break;
             j++;
         }
-        if (j - s > limits.maxNameBytes) throw fail("Name exceeds " + limits.maxNameBytes + " bytes", s);
+        if (j - s > limits.maxNameBytes) throw limit("Name exceeds " + limits.maxNameBytes + " bytes", s);
         return j;
     }
 
@@ -1269,7 +1297,7 @@ abstract class ByteScanner {
                     }
                     if (!space) throw fail("Missing whitespace before attribute", j);
                     if (count == limits.maxAttributesPerElement * 2) {
-                        throw fail("Element exceeds " + limits.maxAttributesPerElement + " attributes", j);
+                        throw limit("Element exceeds " + limits.maxAttributesPerElement + " attributes", j);
                     }
                     as = j;
                     state = TAG_NAME;
@@ -1416,6 +1444,10 @@ abstract class ByteScanner {
     }
 
     final XmlException fail(final String message, final int offset) {
-        return new XmlException(message + " (byte offset " + (base + offset) + ")");
+        return new XmlException(XmlException.Reason.INVALID_XML, message + " (byte offset " + (base + offset) + ")", null);
+    }
+
+    final XmlException limit(final String message, final int offset) {
+        return new XmlException(XmlException.Reason.LIMIT_EXCEEDED, message + " (byte offset " + (base + offset) + ")", null);
     }
 }

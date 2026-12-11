@@ -161,11 +161,7 @@ final class XmlMappingEngine<T> extends ByteScanner {
     public T extract(final InputStream xml) {
         Objects.requireNonNull(xml, "xml");
         try {
-            beginStream(xml);
-            while (n < 512 && n < limits.maxInputBytes && more(0) >= 0) {
-                // Fill enough of the window to sniff the prolog.
-            }
-            detectEncoding();
+            beginEncodedStream(xml);
             return run(scanFrom);
         } finally {
             clearExtraction();

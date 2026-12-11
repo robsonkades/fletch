@@ -46,6 +46,14 @@ package io.github.robsonkades.fletch;
  */
 public final class XmlLimits {
     private static final XmlLimits DEFAULTS = new Builder().build();
+    private static final XmlLimits UNTRUSTED_INPUT = new Builder()
+            .maxInputBytes(2 * 1024 * 1024)
+            .maxDepth(64)
+            .maxElements(20_000)
+            .maxNameBytes(256)
+            .maxAttributesPerElement(64)
+            .maxTextBytes(1024 * 1024)
+            .build();
 
     final long maxInputBytes;
     final int maxDepth;
@@ -70,6 +78,14 @@ public final class XmlLimits {
      * @return the shared, immutable default limits
      */
     public static XmlLimits defaults() { return DEFAULTS; }
+
+    /**
+     * Returns the default profile for whole-document validation. It allows 2 MiB of
+     * original input, depth 64, 20,000 elements, 256 UTF-8 bytes per name,
+     * 64 attributes per element and 1 MiB of text.
+     * @return shared immutable limits suitable as a starting point for untrusted documents
+     */
+    public static XmlLimits untrustedInput() { return UNTRUSTED_INPUT; }
 
     /**
      * Starts a resource limit configuration.

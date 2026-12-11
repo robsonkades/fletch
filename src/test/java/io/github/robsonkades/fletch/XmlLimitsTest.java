@@ -294,7 +294,7 @@ class XmlLimitsTest {
         assertThrows(XmlException.class, () -> Xml.extract(new CountingStream(bytes, 1), shortLimit, VALUE));
     }
 
-    @ParameterizedTest @ValueSource(strings = {"é", "世", "😀", "a\uD800b", "a\uDC00b"})
+    @ParameterizedTest @ValueSource(strings = {"é", "世", "😀"})
     void stringInputBudgetMatchesTheJdkUtf8Encoding(final String text) {
         final String xml = "<r><v>" + text + "</v></r>";
         final byte[] encoded = xml.getBytes(StandardCharsets.UTF_8);
@@ -302,6 +302,20 @@ class XmlLimitsTest {
         assertEquals(Xml.extract(encoded, MAPPING), Xml.extract(xml, exact, MAPPING));
         assertThrows(XmlException.class, () -> Xml.extract(xml,
                 XmlLimits.builder().maxInputBytes(encoded.length - 1).build(), MAPPING));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"\uD800", "\uDC00"})
+    void stringExtractionRejectsUnpairedSurrogatesBeforeBinding(final String surrogate) {
+        final String xml = DOCUMENT + "<!--" + surrogate + "-->";
+        assertEquals(XmlException.Reason.INVALID_XML, assertThrows(XmlException.class,
+                () -> Xml.extract(xml, root -> fail("cursor callback ran"))).reason());
+        assertEquals(XmlException.Reason.INVALID_XML, assertThrows(XmlException.class,
+                () -> Xml.extract(xml, XmlLimits.untrustedInput(), MAPPING)).reason());
+        try (var session = MAPPING.openSession()) {
+            assertEquals(XmlException.Reason.INVALID_XML, assertThrows(XmlException.class,
+                    () -> session.extract(xml)).reason());
+            assertEquals("ok", session.extract(DOCUMENT));
+        }
     }
 
     @Test

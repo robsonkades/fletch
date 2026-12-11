@@ -120,6 +120,30 @@ class XmlStreamingTokenTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"&#", "&#x"})
+    void paddedCharacterReferencesAgreeAcrossValidationAndExtraction(final String prefix) {
+        final String digits = prefix.equals("&#") ? "128578" : "1F642";
+        final String reference = prefix + "0".repeat(1024) + digits + ";";
+        final String xml = "<r><v a='" + reference + "'><b/>" + reference + "</v></r>";
+        final byte[] bytes = xml.getBytes(StandardCharsets.UTF_8);
+        final var limits = XmlLimits.builder().maxTextBytes(reference.length()).build();
+        Xml.validate(bytes, limits);
+        final XmlExtractor<String> cursor = d -> d.child("r", r -> r.child("v",
+                v -> v.attribute("a", String.class)));
+        assertEquals("🙂", Xml.extract(bytes, limits, cursor));
+        final var mapping = Xml.mapping(StringBuilder::new)
+                .attr("/r/v@a", (d, v) -> d.append(v.asString()))
+                .text("/r/v", (d, v) -> d.append(v.asString()))
+                .build(StringBuilder::toString);
+        assertEquals("🙂🙂", Xml.extract(bytes, limits, mapping));
+        assertEquals("🙂🙂", Xml.extract(drip(xml, 1), limits, mapping));
+        final String textOnly = "<r><v><b/>" + reference + "</v></r>";
+        final var tighter = XmlLimits.builder().maxTextBytes(reference.length() - 1).build();
+        assertEquals(XmlException.Reason.LIMIT_EXCEEDED, assertThrows(XmlException.class,
+                () -> Xml.extract(drip(textOnly, 1), tighter, mapping)).reason());
+    }
+
     private static ByteArrayInputStream drip(final String xml, final int chunk) {
         return new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)) {
             @Override public synchronized int read(final byte[] b, final int off, final int len) {

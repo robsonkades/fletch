@@ -124,7 +124,7 @@ final class TypeConverter {
         if (type == BigInteger.class) return (T) new BigInteger(text);
         if (type == Character.class || type == char.class) {
             if (text.length() != 1 || Character.isSurrogate(text.charAt(0))) {
-                throw new IllegalArgumentException("Expected one non-surrogate UTF-16 character: " + text);
+                throw new IllegalArgumentException("Expected one non-surrogate UTF-16 character");
             }
             return (T) Character.valueOf(text.charAt(0));
         }
@@ -143,14 +143,14 @@ final class TypeConverter {
 
     private static byte toByte(final int value) {
         if (value < Byte.MIN_VALUE || value > Byte.MAX_VALUE) {
-            throw new NumberFormatException("Value out of range for byte: " + value);
+            throw new NumberFormatException("Value out of range for byte");
         }
         return (byte) value;
     }
 
     private static short toShort(final int value) {
         if (value < Short.MIN_VALUE || value > Short.MAX_VALUE) {
-            throw new NumberFormatException("Value out of range for short: " + value);
+            throw new NumberFormatException("Value out of range for short");
         }
         return (short) value;
     }
@@ -172,7 +172,7 @@ final class TypeConverter {
     /**
      * Parses a signed decimal {@code long} from the bytes. Magnitudes beyond
      * eighteen digits (and an empty magnitude) fall back to the JDK parser
-     * for exact overflow semantics and error messages.
+     * for exact overflow semantics.
      */
     static long parseLong(final byte[] a, final int s, final int e) {
         int i = s;
@@ -183,12 +183,16 @@ final class TypeConverter {
             i++;
         }
         if (i == e || e - i > 18) {
-            return Long.parseLong(str(a, s, e));
+            try {
+                return Long.parseLong(str(a, s, e));
+            } catch (NumberFormatException invalid) {
+                throw new NumberFormatException("Invalid long value");
+            }
         }
         long v = 0;
         for (; i < e; i++) {
             final int d = (a[i] & 0xFF) - '0';
-            if (d < 0 || d > 9) throw new NumberFormatException("For input string: \"" + str(a, s, e) + "\"");
+            if (d < 0 || d > 9) throw new NumberFormatException("Invalid integer value");
             v = v * 10 + d;
         }
         return neg ? -v : v;
@@ -197,7 +201,7 @@ final class TypeConverter {
     static int parseInt(final byte[] a, final int s, final int e) {
         final long v = parseLong(a, s, e);
         if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) {
-            throw new NumberFormatException("For input string: \"" + str(a, s, e) + "\"");
+            throw new NumberFormatException("Value out of range for int");
         }
         return (int) v;
     }
@@ -259,7 +263,7 @@ final class TypeConverter {
                 && ci(a, s + 3, 's') && ci(a, s + 4, 'e')) {
             return false;
         }
-        throw new XmlException("Invalid boolean value: " + str(a, s, e));
+        throw new XmlException("Invalid boolean value");
     }
 
     private static boolean ci(final byte[] a, final int i, final char lower) {

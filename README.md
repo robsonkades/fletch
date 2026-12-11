@@ -58,8 +58,9 @@ Gradle Kotlin DSL:
 implementation("io.github.robsonkades:fletch:1.4.1")
 ```
 
-The core needs Java 17 or later and only `java.base` at runtime. Its test and
-benchmark dependencies are not application dependencies.
+Extraction needs Java 17 or later and the `java.base` module. Include
+`java.xml` in minimized runtimes that use the unreleased whole-document
+validator. Test and benchmark dependencies have test scope.
 
 | Availability | Features |
 |---|---|
@@ -607,6 +608,10 @@ encodings raise `XmlException`. For byte and stream inputs the XML declaration
 is limited to 4,096 bytes, including `<?xml` and `?>`, excluding any BOM,
 measured in UTF-8 after UTF-16 decoding. Java String inputs are already decoded
 and ignore the encoding declaration. Their input budget counts UTF-8 bytes.
+In the unreleased version, String extraction rejects an unpaired UTF-16
+surrogate with `XmlException.Reason.INVALID_XML` before invoking callbacks.
+For identity-sensitive fields, pass the original bytes so an upstream decoder
+cannot silently replace malformed input.
 
 Fletch never closes the supplied stream. Use try-with-resources in your application.
 Mapping streams can read ahead and can stop before EOF after early exit. They do
@@ -677,9 +682,69 @@ callback effects are not rolled back.
 
 ## Validation and errors
 
+### Whole-document validation (unreleased)
+
+Use `Xml.validate(xmlBytes)` or `Xml.validate(inputStream)` to check a complete
+XML 1.0 document before acting on its contents. Both use
+`XmlLimits.untrustedInput()`, which allows 2 MiB of original input, depth 64,
+20,000 elements, 256 bytes per name, 64 attributes per element and 1 MiB of
+text. Pass explicit `XmlLimits` to select different budgets.
+
+If an order mapping relies on the namespace of specific fields, bind their
+local names to their expected URIs during validation.
+
+```java
+import javax.xml.namespace.QName;
+
+// Inside the application:
+XmlNamespacePolicy orderNames = XmlNamespacePolicy.of(
+        new QName("urn:shop", "order"),
+        new QName("urn:shop", "item"),
+        new QName("urn:shop", "total"));
+Xml.validate(xmlBytes, XmlLimits.untrustedInput(), orderNames);
+```
+
+The policy checks the document element and every occurrence of each configured
+local name by namespace URI, regardless of prefix. Each protected local name
+has one permitted URI throughout the document. Other element names and all
+attributes remain unrestricted by this policy. Required fields and cardinality
+belong to the application's schema or mapping contract.
+
+Validation succeeds after EOF. The JDK's namespace-aware SAX parser checks
+well-formedness, namespace declarations and duplicate expanded attribute names.
+Fletch rejects DOCTYPE and XInclude directives, disables external entity and
+schema access, and never executes stylesheet processing instructions. The JDK
+parser also applies its own processing limits. For parser configuration details,
+see the [Java XML security guide](https://docs.oracle.com/en/java/javase/17/security/java-api-xml-processing-jaxp-security-guide.html).
+
+Input, encoding, depth, element, attribute and name limits follow the extraction
+rules. During validation, `maxTextBytes` bounds each attribute value and the
+root's **total** raw character data and CDATA, including descendant text and
+indentation. Entity spellings count before expansion. `maxFragmentBytes` applies
+only to extraction. Validation streams UTF-8 and US-ASCII and buffers legacy
+encodings for transcoding. The caller owns the stream and sets transport deadlines.
+
+Concurrent validations can share immutable limits and namespace policies. Give
+each stream validation its own input, or share a byte array that stays unchanged
+for the duration of every call. Fletch leases each SAX reader to one call at a
+time. Set process-wide JAXP properties at startup, before the first validation.
+
+On failure, `XmlException.reason()` distinguishes invalid XML, prohibited
+features, namespace policy mismatches (`NAMESPACE_MISMATCH`), Fletch resource
+limits, input failures and parser configuration errors.
+For a later extraction, use the same unchanged bytes. Treat XSD validation,
+signature verification and business rules as separate application checks.
+When a field must contain only text or requires attributes in a particular
+namespace, enforce that structure in the application schema. Apply side effects
+after extraction and field conversion have both succeeded.
+
+For application logs, record the operation and failure category. JDK conversion
+exceptions and application callbacks can include XML field contents in their
+messages or causes.
+
 ### Namespaces and selected XML
 
-Fletch matches literal raw names, without resolving namespace URIs. An unprefixed
+Extraction matches literal raw names, without resolving namespace URIs. An unprefixed
 `<order xmlns="urn:shop">` matches `order`. A prefixed `<s:order>` matches
 `s:order`, not `order`; changing the prefix changes the requested name even if the
 namespace URI stays the same. Namespace declarations are available as raw
@@ -698,8 +763,8 @@ attributes. XSD validation is not performed.
 
 `strictSkip()` strengthens end-tag checking in ignored subtrees. It does not
 validate all ignored text or entity references, XML name/declaration grammar,
-namespace bindings, schemas or trailing content. Use an independent validator
-when your application requires whole-document validation. Configured limits
+namespace bindings, schemas or trailing content. Use `Xml.validate` for a
+whole-document well-formedness and namespace check. Configured limits
 apply to the bytes and structure actually encountered under the input contracts
 above.
 

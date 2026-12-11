@@ -111,7 +111,7 @@ class TypeConverterTest {
         XmlException e = assertThrows(XmlException.class,
                 () -> convert(text, Boolean.class));
 
-        assertTrue(e.getMessage().contains(text));
+        assertEquals("Invalid boolean value", e.getMessage());
     }
 
     @Test
