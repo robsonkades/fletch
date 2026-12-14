@@ -40,9 +40,12 @@ final class Swar {
     private static final long ONES = 0x0101010101010101L;
     private static final long HIGHS = 0x8080808080808080L;
 
-    private Swar() {}
+    private Swar() {
+    }
 
-    /** Skips printable ASCII except ']', which may begin a forbidden XML text delimiter. */
+    /**
+     * Skips printable ASCII except ']', which may begin a forbidden XML text delimiter.
+     */
     static int asciiEnd(final byte[] b, int from, final int to) {
         for (; from + 8 <= to; from += 8) {
             final long w = (long) LONGS.get(b, from);

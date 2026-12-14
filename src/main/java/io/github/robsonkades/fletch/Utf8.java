@@ -12,11 +12,16 @@
  */
 package io.github.robsonkades.fletch;
 
-/** Strict UTF-8 and XML 1.0 character validation over an existing byte span. */
+/**
+ * Strict UTF-8 and XML 1.0 character validation over an existing byte span.
+ */
 final class Utf8 {
-    private Utf8() {}
+    private Utf8() {
+    }
 
-    /** Returns the first invalid byte, or -1. Character data also forbids a literal {@code ]]>}. */
+    /**
+     * Returns the first invalid byte, or -1. Character data also forbids a literal {@code ]]>}.
+     */
     static int invalidXml(final byte[] a, final int start, final int end, final boolean characterData) {
         int i = start;
         while (i < end) {

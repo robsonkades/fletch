@@ -181,6 +181,156 @@ public final class XmlMapping<T> {
         groupReset = source.groupReset;
     }
 
+    @SuppressWarnings("unchecked")
+    private XmlMapping(final Spec spec, final Function<?, T> finish) {
+        this.generated = null;
+        this.rootDraft = (Supplier<Object>) spec.rootDraft;
+        this.finisher = (Function<Object, T>) finish;
+        this.bindings = spec.fields.toArray(new XmlBinding[0]);
+        this.onceMask = spec.onceMask;
+        this.requiredMask = spec.requiredMask;
+        this.strictSkip = spec.strictSkip;
+
+        // Build the path trie: groups first so entry insertion can see them.
+        final Node root = new Node(null);
+        final Node[] groupNodes = new Node[spec.groups.size()];
+        for (int g = 0; g < spec.groups.size(); g++) {
+            final Node nd = insert(root, spec.groups.get(g).steps());
+            if (nd.group != -1) {
+                throw new XmlException("Duplicate group path: " + Spec.display(spec.groups.get(g).steps(), null));
+            }
+            nd.group = g;
+            groupNodes[g] = nd;
+        }
+        for (final Entry en : spec.entries) {
+            final Node nd = insert(root, en.steps());
+            if (en.attr() != null) {
+                if (nd.attrNames.contains(en.attr())) {
+                    throw new XmlException("Duplicate attribute target: " + en.display());
+                }
+                nd.attrNames.add(en.attr());
+                nd.attrFields.add(en.field());
+            } else if ((spec.fragmentMask & (1L << en.field())) != 0) {
+                if (nd.fragment >= 0 || nd.text >= 0)
+                    throw new XmlException("Duplicate element target: " + en.display());
+                nd.fragment = en.field();
+            } else {
+                if (nd.fragment >= 0) throw new XmlException("Duplicate element target: " + en.display());
+                if (nd.text != -1) {
+                    throw new XmlException("Duplicate text target: " + en.display());
+                }
+                if (nd.group != -1) {
+                    throw new XmlException("Text target on a group element: " + en.display());
+                }
+                nd.text = en.field();
+            }
+        }
+
+        // A text target consumes its whole element, so it cannot also be a
+        // container the mapping descends into.
+        for (final Entry en : spec.entries) {
+            if (en.attr() == null && (spec.fragmentMask & (1L << en.field())) == 0) {
+                final Node nd = walk(root, en.steps());
+                if (!nd.children.isEmpty()) {
+                    throw new XmlException("Text target must be a leaf path: " + en.display());
+                }
+            }
+        }
+
+        // Every path must cross exactly its owning chain of groups: a foreign
+        // path through a group subtree would bind against the wrong draft.
+        for (final Entry en : spec.entries) {
+            checkGroupCrossing(root, en.steps(), spec, en.group(), en.display());
+        }
+        for (int g = 0; g < spec.groups.size(); g++) {
+            final Group grp = spec.groups.get(g);
+            final String[] outer = java.util.Arrays.copyOf(grp.steps(), grp.steps().length - 1);
+            checkGroupCrossing(root, outer, spec, grp.parent(), Spec.display(grp.steps(), null));
+        }
+
+        // Number states breadth-first and flatten.
+        final List<Node> nodes = new ArrayList<>();
+        root.id = 0;
+        nodes.add(root);
+        for (int idx = 0; idx < nodes.size(); idx++) {
+            for (final Node child : nodes.get(idx).children.values()) {
+                child.id = nodes.size();
+                nodes.add(child);
+            }
+        }
+        final int n = nodes.size();
+        transBase = new int[n];
+        transCount = new int[n];
+        stateNameOff = new int[n];
+        stateNameLen = new int[n];
+        stateText = new int[n];
+        stateFragment = spec.fragmentMask == 0 ? null : new int[n];
+        stateGroup = new int[n];
+        attrBase = new int[n];
+        attrCount = new int[n];
+
+        final ByteArrayOutputStream blobOut = new ByteArrayOutputStream();
+        final List<Long> tHash = new ArrayList<>();
+        final List<Integer> tTarget = new ArrayList<>();
+        final List<Integer> tOff = new ArrayList<>();
+        final List<Integer> tLen = new ArrayList<>();
+        final List<Long> aHash = new ArrayList<>();
+        final List<Integer> aField = new ArrayList<>();
+        final List<Integer> aOff = new ArrayList<>();
+        final List<Integer> aLen = new ArrayList<>();
+
+        for (final Node nd : nodes) {
+            final int s = nd.id;
+            stateText[s] = nd.text;
+            if (stateFragment != null) stateFragment[s] = nd.fragment;
+            stateGroup[s] = nd.group;
+            transBase[s] = tHash.size();
+            transCount[s] = nd.children.size();
+            for (final Node child : nd.children.values()) {
+                final byte[] nb = child.name.getBytes(StandardCharsets.UTF_8);
+                stateNameOff[child.id] = blobOut.size();
+                stateNameLen[child.id] = nb.length;
+                tHash.add(Swar.hash(nb, 0, nb.length));
+                tTarget.add(child.id);
+                tOff.add(blobOut.size());
+                tLen.add(nb.length);
+                blobOut.writeBytes(nb);
+            }
+            attrBase[s] = aHash.size();
+            attrCount[s] = nd.attrNames.size();
+            for (int k = 0; k < nd.attrNames.size(); k++) {
+                final byte[] nb = nd.attrNames.get(k).getBytes(StandardCharsets.UTF_8);
+                aHash.add(Swar.hash(nb, 0, nb.length));
+                aField.add(nd.attrFields.get(k));
+                aOff.add(blobOut.size());
+                aLen.add(nb.length);
+                blobOut.writeBytes(nb);
+            }
+        }
+        transHash = toLongs(tHash);
+        transTarget = toInts(tTarget);
+        transNameOff = toInts(tOff);
+        transNameLen = toInts(tLen);
+        attrHash = toLongs(aHash);
+        attrField = toInts(aField);
+        attrNameOff = toInts(aOff);
+        attrNameLen = toInts(aLen);
+        blob = blobOut.toByteArray();
+
+        groupDraft = new Supplier[spec.groups.size()];
+        groupCommit = new BiConsumer[spec.groups.size()];
+        groupReset = new long[spec.groups.size()];
+        for (int g = 0; g < spec.groups.size(); g++) {
+            groupDraft[g] = (Supplier<Object>) spec.groups.get(g).draft();
+            groupCommit[g] = (BiConsumer<Object, Object>) spec.groups.get(g).commit();
+        }
+        for (final Entry en : spec.entries) {
+            for (int g = en.group(); g >= 0; g = spec.groups.get(g).parent()) {
+                groupReset[g] |= 1L << en.field();
+            }
+        }
+    }
+
     /**
      * Starts a mapping definition.
      *
@@ -191,6 +341,54 @@ public final class XmlMapping<T> {
     static <D> Builder<D> builder(final Supplier<D> draftSupplier) {
         Objects.requireNonNull(draftSupplier, "draftSupplier");
         return new Builder<>(draftSupplier);
+    }
+
+    private static Node insert(final Node root, final String[] steps) {
+        Node cur = root;
+        for (final String step : steps) {
+            cur = cur.children.computeIfAbsent(step, Node::new);
+        }
+        return cur;
+    }
+
+    private static Node walk(final Node root, final String[] steps) {
+        Node cur = root;
+        for (final String step : steps) {
+            cur = cur.children.get(step);
+        }
+        return cur;
+    }
+
+    private static void checkGroupCrossing(final Node root, final String[] steps, final Spec spec,
+                                           final int owner, final String display) {
+        final List<Integer> crossed = new ArrayList<>();
+        Node cur = root;
+        for (final String step : steps) {
+            cur = cur.children.get(step);
+            if (cur.group != -1) {
+                crossed.add(cur.group);
+            }
+        }
+        final List<Integer> expected = new ArrayList<>();
+        for (int g = owner; g >= 0; g = spec.groups.get(g).parent()) {
+            expected.add(0, g);
+        }
+        if (!crossed.equals(expected)) {
+            throw new XmlException("Path crosses a group it does not belong to: " + display
+                    + " (declare it on that group's builder)");
+        }
+    }
+
+    private static long[] toLongs(final List<Long> list) {
+        final long[] a = new long[list.size()];
+        for (int i = 0; i < a.length; i++) a[i] = list.get(i);
+        return a;
+    }
+
+    private static int[] toInts(final List<Integer> list) {
+        final int[] a = new int[list.size()];
+        for (int i = 0; i < a.length; i++) a[i] = list.get(i);
+        return a;
     }
 
     /**
@@ -235,17 +433,23 @@ public final class XmlMapping<T> {
         return new XmlMappingSession<>(this, Objects.requireNonNull(limits, "limits"));
     }
 
-    T extract(final byte[] xml) { return extract(xml, XmlLimits.defaults()); }
+    T extract(final byte[] xml) {
+        return extract(xml, XmlLimits.defaults());
+    }
 
-    T extract(final String xml) { return extract(xml, XmlLimits.defaults()); }
+    T extract(final String xml) {
+        return extract(xml, XmlLimits.defaults());
+    }
 
-    T extract(final InputStream xml) { return extract(xml, XmlLimits.defaults()); }
+    T extract(final InputStream xml) {
+        return extract(xml, XmlLimits.defaults());
+    }
 
     /**
      * Extracts from a raw XML document using a pooled engine. Encoding is
      * detected from the byte-order mark or the XML declaration.
      *
-     * @param xml the encoded document
+     * @param xml    the encoded document
      * @param limits resource budgets for this call
      * @return the finisher's result
      * @throws XmlException if the document is malformed
@@ -260,10 +464,12 @@ public final class XmlMapping<T> {
         }
     }
 
+    // ------------------------------------------------------------------ builder
+
     /**
      * Extracts from an XML string using a pooled engine.
      *
-     * @param xml the document text
+     * @param xml    the document text
      * @param limits resource budgets for this call
      * @return the finisher's result
      * @throws XmlException if the document is malformed
@@ -283,7 +489,7 @@ public final class XmlMapping<T> {
      * rather than buffering it whole — except for ISO-8859-1 and UTF-16, which
      * are drained and transcoded first. The stream is not closed.
      *
-     * @param xml the stream to read; consumed but not closed
+     * @param xml    the stream to read; consumed but not closed
      * @param limits resource budgets for this call
      * @return the finisher's result
      * @throws XmlException if the document is malformed or reading fails
@@ -297,6 +503,8 @@ public final class XmlMapping<T> {
             release(s);
         }
     }
+
+    // ------------------------------------------------------------------ declaration model
 
     private XmlMappingEngine<T> take() {
         final int slot = (int) Thread.currentThread().getId() & 7;
@@ -327,6 +535,8 @@ public final class XmlMapping<T> {
         return -1;
     }
 
+    // ------------------------------------------------------------------ compilation
+
     int attribute(final int state, final long h, final byte[] b, final int off, final int len) {
         if (generated != null) return generated.attribute(state, h, b, off, len);
         final int end = attrBase[state] + attrCount[state];
@@ -338,8 +548,6 @@ public final class XmlMapping<T> {
         }
         return -1;
     }
-
-    // ------------------------------------------------------------------ builder
 
     /**
      * Declares the paths of an {@link XmlMapping}. Obtain via
@@ -371,7 +579,8 @@ public final class XmlMapping<T> {
         /**
          * Supplies the complete literal XML of every matching element, including empty ones.
          * The String is owned by the caller and subject to {@link XmlLimits#maxFragmentBytes()}.
-         * @param path absolute element path
+         *
+         * @param path    absolute element path
          * @param binding receives the draft and XML at the closing tag
          * @return this builder
          */
@@ -513,6 +722,7 @@ public final class XmlMapping<T> {
 
         /**
          * Captures this group's complete XML after its children bind and before group commit.
+         *
          * @param binding receives the group draft and an independent XML String
          * @return this group builder
          */
@@ -523,7 +733,8 @@ public final class XmlMapping<T> {
 
         /**
          * Captures each matching descendant as a literal XML String.
-         * @param path group-relative element path
+         *
+         * @param path    group-relative element path
          * @param binding receives the group draft and XML
          * @return this group builder
          */
@@ -584,8 +795,6 @@ public final class XmlMapping<T> {
         }
     }
 
-    // ------------------------------------------------------------------ declaration model
-
     private static final class Spec {
 
         private static final String[] NO_STEPS = new String[0];
@@ -603,6 +812,60 @@ public final class XmlMapping<T> {
 
         Spec(final Supplier<?> rootDraft) {
             this.rootDraft = rootDraft;
+        }
+
+        static String display(final String[] steps, final String attr) {
+            final StringBuilder sb = new StringBuilder();
+            for (final String s : steps) {
+                sb.append('/').append(s);
+            }
+            if (attr != null) {
+                sb.append('@').append(attr);
+            }
+            return sb.toString();
+        }
+
+        static String[] elemSteps(final String path, final boolean absolute) {
+            if (path == null) {
+                throw new XmlException("Path must not be null");
+            }
+            String p = path;
+            if (absolute) {
+                if (!p.startsWith("/")) {
+                    throw new XmlException("Path must start with '/': " + path);
+                }
+                p = p.substring(1);
+            } else if (p.startsWith("/")) {
+                throw new XmlException("Group-relative path must not start with '/': " + path);
+            }
+            if (p.isEmpty()) {
+                throw new XmlException("Path must name an element: " + path);
+            }
+            final String[] steps = p.split("/", -1);
+            for (final String step : steps) {
+                validateStep(step, path);
+            }
+            return steps;
+        }
+
+        static void validateStep(final String step, final String path) {
+            if (step.isEmpty()) {
+                throw new XmlException("Empty step in path: " + path);
+            }
+            for (int i = 0; i < step.length(); i++) {
+                final char c = step.charAt(i);
+                if (c <= ' ' || c == '<' || c == '>' || c == '@' || c == '&' || c == '"' || c == '\'' || c == '=') {
+                    throw new XmlException("Invalid character '" + c + "' in path: " + path);
+                }
+            }
+        }
+
+        static String[] concat(final String[] base, final String[] rel) {
+            if (rel.length == 0) return base;
+            final String[] all = new String[base.length + rel.length];
+            System.arraycopy(base, 0, all, 0, base.length);
+            System.arraycopy(rel, 0, all, base.length, rel.length);
+            return all;
         }
 
         int newField(final XmlBinding<?> binding, final int group) {
@@ -695,67 +958,13 @@ public final class XmlMapping<T> {
             }
             requiredMask |= 1L << f;
         }
-
-        static String display(final String[] steps, final String attr) {
-            final StringBuilder sb = new StringBuilder();
-            for (final String s : steps) {
-                sb.append('/').append(s);
-            }
-            if (attr != null) {
-                sb.append('@').append(attr);
-            }
-            return sb.toString();
-        }
-
-        static String[] elemSteps(final String path, final boolean absolute) {
-            if (path == null) {
-                throw new XmlException("Path must not be null");
-            }
-            String p = path;
-            if (absolute) {
-                if (!p.startsWith("/")) {
-                    throw new XmlException("Path must start with '/': " + path);
-                }
-                p = p.substring(1);
-            } else if (p.startsWith("/")) {
-                throw new XmlException("Group-relative path must not start with '/': " + path);
-            }
-            if (p.isEmpty()) {
-                throw new XmlException("Path must name an element: " + path);
-            }
-            final String[] steps = p.split("/", -1);
-            for (final String step : steps) {
-                validateStep(step, path);
-            }
-            return steps;
-        }
-
-        static void validateStep(final String step, final String path) {
-            if (step.isEmpty()) {
-                throw new XmlException("Empty step in path: " + path);
-            }
-            for (int i = 0; i < step.length(); i++) {
-                final char c = step.charAt(i);
-                if (c <= ' ' || c == '<' || c == '>' || c == '@' || c == '&' || c == '"' || c == '\'' || c == '=') {
-                    throw new XmlException("Invalid character '" + c + "' in path: " + path);
-                }
-            }
-        }
-
-        static String[] concat(final String[] base, final String[] rel) {
-            if (rel.length == 0) return base;
-            final String[] all = new String[base.length + rel.length];
-            System.arraycopy(base, 0, all, 0, base.length);
-            System.arraycopy(rel, 0, all, base.length, rel.length);
-            return all;
-        }
     }
 
-    private record Entry(String[] steps, String attr, int field, int group, String display) {}
+    private record Entry(String[] steps, String attr, int field, int group, String display) {
+    }
 
-    private record Group(String[] steps, int parent, Supplier<?> draft, BiConsumer<?, ?> commit) {}
-
-    // ------------------------------------------------------------------ compilation
+    private record Group(String[] steps, int parent, Supplier<?> draft, BiConsumer<?, ?> commit) {
+    }
 
     private static final class Node {
         final String name;
@@ -770,202 +979,5 @@ public final class XmlMapping<T> {
         Node(final String name) {
             this.name = name;
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private XmlMapping(final Spec spec, final Function<?, T> finish) {
-        this.generated = null;
-        this.rootDraft = (Supplier<Object>) spec.rootDraft;
-        this.finisher = (Function<Object, T>) finish;
-        this.bindings = spec.fields.toArray(new XmlBinding[0]);
-        this.onceMask = spec.onceMask;
-        this.requiredMask = spec.requiredMask;
-        this.strictSkip = spec.strictSkip;
-
-        // Build the path trie: groups first so entry insertion can see them.
-        final Node root = new Node(null);
-        final Node[] groupNodes = new Node[spec.groups.size()];
-        for (int g = 0; g < spec.groups.size(); g++) {
-            final Node nd = insert(root, spec.groups.get(g).steps());
-            if (nd.group != -1) {
-                throw new XmlException("Duplicate group path: " + Spec.display(spec.groups.get(g).steps(), null));
-            }
-            nd.group = g;
-            groupNodes[g] = nd;
-        }
-        for (final Entry en : spec.entries) {
-            final Node nd = insert(root, en.steps());
-            if (en.attr() != null) {
-                if (nd.attrNames.contains(en.attr())) {
-                    throw new XmlException("Duplicate attribute target: " + en.display());
-                }
-                nd.attrNames.add(en.attr());
-                nd.attrFields.add(en.field());
-            } else if ((spec.fragmentMask & (1L << en.field())) != 0) {
-                if (nd.fragment >= 0 || nd.text >= 0) throw new XmlException("Duplicate element target: " + en.display());
-                nd.fragment = en.field();
-            } else {
-                if (nd.fragment >= 0) throw new XmlException("Duplicate element target: " + en.display());
-                if (nd.text != -1) {
-                    throw new XmlException("Duplicate text target: " + en.display());
-                }
-                if (nd.group != -1) {
-                    throw new XmlException("Text target on a group element: " + en.display());
-                }
-                nd.text = en.field();
-            }
-        }
-
-        // A text target consumes its whole element, so it cannot also be a
-        // container the mapping descends into.
-        for (final Entry en : spec.entries) {
-            if (en.attr() == null && (spec.fragmentMask & (1L << en.field())) == 0) {
-                final Node nd = walk(root, en.steps());
-                if (!nd.children.isEmpty()) {
-                    throw new XmlException("Text target must be a leaf path: " + en.display());
-                }
-            }
-        }
-
-        // Every path must cross exactly its owning chain of groups: a foreign
-        // path through a group subtree would bind against the wrong draft.
-        for (final Entry en : spec.entries) {
-            checkGroupCrossing(root, en.steps(), spec, en.group(), en.display());
-        }
-        for (int g = 0; g < spec.groups.size(); g++) {
-            final Group grp = spec.groups.get(g);
-            final String[] outer = java.util.Arrays.copyOf(grp.steps(), grp.steps().length - 1);
-            checkGroupCrossing(root, outer, spec, grp.parent(), Spec.display(grp.steps(), null));
-        }
-
-        // Number states breadth-first and flatten.
-        final List<Node> nodes = new ArrayList<>();
-        root.id = 0;
-        nodes.add(root);
-        for (int idx = 0; idx < nodes.size(); idx++) {
-            for (final Node child : nodes.get(idx).children.values()) {
-                child.id = nodes.size();
-                nodes.add(child);
-            }
-        }
-        final int n = nodes.size();
-        transBase = new int[n];
-        transCount = new int[n];
-        stateNameOff = new int[n];
-        stateNameLen = new int[n];
-        stateText = new int[n];
-        stateFragment = spec.fragmentMask == 0 ? null : new int[n];
-        stateGroup = new int[n];
-        attrBase = new int[n];
-        attrCount = new int[n];
-
-        final ByteArrayOutputStream blobOut = new ByteArrayOutputStream();
-        final List<Long> tHash = new ArrayList<>();
-        final List<Integer> tTarget = new ArrayList<>();
-        final List<Integer> tOff = new ArrayList<>();
-        final List<Integer> tLen = new ArrayList<>();
-        final List<Long> aHash = new ArrayList<>();
-        final List<Integer> aField = new ArrayList<>();
-        final List<Integer> aOff = new ArrayList<>();
-        final List<Integer> aLen = new ArrayList<>();
-
-        for (final Node nd : nodes) {
-            final int s = nd.id;
-            stateText[s] = nd.text;
-            if (stateFragment != null) stateFragment[s] = nd.fragment;
-            stateGroup[s] = nd.group;
-            transBase[s] = tHash.size();
-            transCount[s] = nd.children.size();
-            for (final Node child : nd.children.values()) {
-                final byte[] nb = child.name.getBytes(StandardCharsets.UTF_8);
-                stateNameOff[child.id] = blobOut.size();
-                stateNameLen[child.id] = nb.length;
-                tHash.add(Swar.hash(nb, 0, nb.length));
-                tTarget.add(child.id);
-                tOff.add(blobOut.size());
-                tLen.add(nb.length);
-                blobOut.writeBytes(nb);
-            }
-            attrBase[s] = aHash.size();
-            attrCount[s] = nd.attrNames.size();
-            for (int k = 0; k < nd.attrNames.size(); k++) {
-                final byte[] nb = nd.attrNames.get(k).getBytes(StandardCharsets.UTF_8);
-                aHash.add(Swar.hash(nb, 0, nb.length));
-                aField.add(nd.attrFields.get(k));
-                aOff.add(blobOut.size());
-                aLen.add(nb.length);
-                blobOut.writeBytes(nb);
-            }
-        }
-        transHash = toLongs(tHash);
-        transTarget = toInts(tTarget);
-        transNameOff = toInts(tOff);
-        transNameLen = toInts(tLen);
-        attrHash = toLongs(aHash);
-        attrField = toInts(aField);
-        attrNameOff = toInts(aOff);
-        attrNameLen = toInts(aLen);
-        blob = blobOut.toByteArray();
-
-        groupDraft = new Supplier[spec.groups.size()];
-        groupCommit = new BiConsumer[spec.groups.size()];
-        groupReset = new long[spec.groups.size()];
-        for (int g = 0; g < spec.groups.size(); g++) {
-            groupDraft[g] = (Supplier<Object>) spec.groups.get(g).draft();
-            groupCommit[g] = (BiConsumer<Object, Object>) spec.groups.get(g).commit();
-        }
-        for (final Entry en : spec.entries) {
-            for (int g = en.group(); g >= 0; g = spec.groups.get(g).parent()) {
-                groupReset[g] |= 1L << en.field();
-            }
-        }
-    }
-
-    private static Node insert(final Node root, final String[] steps) {
-        Node cur = root;
-        for (final String step : steps) {
-            cur = cur.children.computeIfAbsent(step, Node::new);
-        }
-        return cur;
-    }
-
-    private static Node walk(final Node root, final String[] steps) {
-        Node cur = root;
-        for (final String step : steps) {
-            cur = cur.children.get(step);
-        }
-        return cur;
-    }
-
-    private static void checkGroupCrossing(final Node root, final String[] steps, final Spec spec,
-                                           final int owner, final String display) {
-        final List<Integer> crossed = new ArrayList<>();
-        Node cur = root;
-        for (final String step : steps) {
-            cur = cur.children.get(step);
-            if (cur.group != -1) {
-                crossed.add(cur.group);
-            }
-        }
-        final List<Integer> expected = new ArrayList<>();
-        for (int g = owner; g >= 0; g = spec.groups.get(g).parent()) {
-            expected.add(0, g);
-        }
-        if (!crossed.equals(expected)) {
-            throw new XmlException("Path crosses a group it does not belong to: " + display
-                    + " (declare it on that group's builder)");
-        }
-    }
-
-    private static long[] toLongs(final List<Long> list) {
-        final long[] a = new long[list.size()];
-        for (int i = 0; i < a.length; i++) a[i] = list.get(i);
-        return a;
-    }
-
-    private static int[] toInts(final List<Integer> list) {
-        final int[] a = new int[list.size()];
-        for (int i = 0; i < a.length; i++) a[i] = list.get(i);
-        return a;
     }
 }

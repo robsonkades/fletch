@@ -66,38 +66,35 @@ import java.util.Objects;
  */
 final class XmlMappingEngine<T> extends ByteScanner {
 
-    private final XmlMapping<T> mapping;
-
-    // Matched-container state stack; stack[0] is the synthetic document state.
-    private int[] stack = new int[32];
-    // Absolute starts, indexed by matched depth, only for mappings capturing XML.
-    private long[] fragmentStarts;
-
-    // Draft stack: drafts[0] is the document draft, deeper entries are open groups.
-    private Object[] drafts = new Object[8];
-    private int draftTop;
-
-    private long bound;
-    private boolean done;
-
     // Canonicalization cache for XmlValue.asCanonical(): open-addressed,
     // bounded, lazily allocated so mappings that never canonicalize pay nothing.
     private static final int CANON_INITIAL_SIZE = 16;
     private static final int CANON_MAX_SIZE = 1024;
     private static final int CANON_MAX_LEN = 64;
     private static final int CANON_PROBES = 8;
+    private final XmlMapping<T> mapping;
+    private final Val val = new Val();
+    // Matched-container state stack; stack[0] is the synthetic document state.
+    private int[] stack = new int[32];
+    // Absolute starts, indexed by matched depth, only for mappings capturing XML.
+    private long[] fragmentStarts;
+    // Draft stack: drafts[0] is the document draft, deeper entries are open groups.
+    private Object[] drafts = new Object[8];
+    private int draftTop;
+    private long bound;
+    private boolean done;
     private long[] canonHash;
     private byte[][] canonBytes;
     private String[] canonVal;
     private int canonCount;
 
-    private final Val val = new Val();
-
     XmlMappingEngine(final XmlMapping<T> mapping) {
         this(mapping, DEFAULT_WINDOW);
     }
 
-    /** Test hook: a tiny window forces the refill machinery to run constantly. */
+    /**
+     * Test hook: a tiny window forces the refill machinery to run constantly.
+     */
     XmlMappingEngine(final XmlMapping<T> mapping, final int window) {
         super(window);
         this.mapping = mapping;

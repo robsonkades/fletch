@@ -41,6 +41,13 @@
   </scm>
 
   <dependencies>
+    <!-- Ephemeral, self-signed X.509 fixtures for the XML signature tests. -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpkix-jdk18on</artifactId>
+      <version>1.87</version>
+      <scope>test</scope>
+    </dependency>
     <!-- Test-only: differential-fuzzing oracle and benchmark baseline. -->
     <dependency>
       <groupId>com.fasterxml.woodstox</groupId>
@@ -127,6 +134,13 @@
         <version>3.5.3</version>
         <configuration>
           <useModulePath>false</useModulePath>
+          <includes>
+            <include>**/Test*.java</include>
+            <include>**/*Test.java</include>
+            <include>**/*Tests.java</include>
+            <include>**/*TestCase.java</include>
+            <include>**/XmlSecurityTestSuite.java</include>
+          </includes>
         </configuration>
       </plugin>
       <plugin>

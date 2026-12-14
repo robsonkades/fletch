@@ -36,7 +36,9 @@ import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 
-/** One validation run. The scanner applies lexical byte limits before SAX sees the corresponding token. */
+/**
+ * One validation run. The scanner applies lexical byte limits before SAX sees the corresponding token.
+ */
 final class XmlValidator extends ByteScanner {
     // Limits idle readers, never the number of concurrent validations.
     private static final ArrayBlockingQueue<XMLReader> IDLE_READERS = new ArrayBlockingQueue<>(8);
@@ -45,19 +47,32 @@ final class XmlValidator extends ByteScanner {
     private int end;
     private int depth;
     private int textBytes;
-
-    private enum Section {
-        COMMENT("-->"), CDATA("]]>"), PI("?>");
-        final byte[] terminator;
-        Section(final String terminator) { this.terminator = terminator.getBytes(StandardCharsets.US_ASCII); }
-    }
-
     private Section section;
 
     XmlValidator(final XmlLimits limits, final XmlNamespacePolicy namespacePolicy) {
         super(DEFAULT_WINDOW);
         this.limits = Objects.requireNonNull(limits, "limits");
         this.namespacePolicy = namespacePolicy;
+    }
+
+    private static XMLReader secureReader() {
+        final SAXParserFactory factory = SAXParserFactory.newDefaultNSInstance();
+        try {
+            factory.setXIncludeAware(false);
+            factory.setValidating(false);
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            final XMLReader reader = factory.newSAXParser().getXMLReader();
+            reader.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            reader.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            reader.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            reader.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+            reader.setFeature("jdk.xml.resetSymbolTable", true);
+            reader.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            reader.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+            return reader;
+        } catch (ParserConfigurationException | SAXException | UnsupportedOperationException ex) {
+            throw new XmlException(XmlException.Reason.CONFIGURATION, "Cannot configure secure XML validation", ex);
+        }
     }
 
     void validate(final byte[] xml) {
@@ -98,79 +113,6 @@ final class XmlValidator extends ByteScanner {
             reader.setErrorHandler(null);
             reader.setEntityResolver(null);
             IDLE_READERS.offer(reader);
-        }
-    }
-
-    private static XMLReader secureReader() {
-        final SAXParserFactory factory = SAXParserFactory.newDefaultNSInstance();
-        try {
-            factory.setXIncludeAware(false);
-            factory.setValidating(false);
-            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-            final XMLReader reader = factory.newSAXParser().getXMLReader();
-            reader.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            reader.setFeature("http://xml.org/sax/features/external-general-entities", false);
-            reader.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-            reader.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
-            reader.setFeature("jdk.xml.resetSymbolTable", true);
-            reader.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-            reader.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
-            return reader;
-        } catch (ParserConfigurationException | SAXException | UnsupportedOperationException ex) {
-            throw new XmlException(XmlException.Reason.CONFIGURATION, "Cannot configure secure XML validation", ex);
-        }
-    }
-
-    private final class Policy extends DefaultHandler {
-        private Locator locator;
-        private boolean root = true;
-
-        @Override public void setDocumentLocator(final Locator locator) { this.locator = locator; }
-
-        @Override public void startElement(final String uri, final String local, final String name, final Attributes attributes) {
-            if (locator instanceof Locator2 version && "1.1".equals(version.getXMLVersion())) {
-                throw forbidden("XML 1.1");
-            }
-            if ("http://www.w3.org/2001/XInclude".equals(uri) && ("include".equals(local) || "fallback".equals(local))) {
-                throw forbidden("XInclude");
-            }
-            if (namespacePolicy != null && !namespacePolicy.accepts(root, uri, local)) {
-                throw new XmlException(XmlException.Reason.NAMESPACE_MISMATCH,
-                        "Element does not match the namespace policy" + location(), null);
-            }
-            root = false;
-        }
-
-        @Override public InputSource resolveEntity(final String publicId, final String systemId) {
-            throw forbidden("External entity resolution");
-        }
-
-        private XmlException forbidden(final String feature) {
-            return new XmlException(XmlException.Reason.FORBIDDEN_FEATURE, feature + " is prohibited" + location(), null);
-        }
-
-        private String location() {
-            return locator == null ? "" : " at line " + locator.getLineNumber() + ", column " + locator.getColumnNumber();
-        }
-
-        @Override public void error(final SAXParseException ex) throws SAXException { throw ex; }
-        @Override public void fatalError(final SAXParseException ex) throws SAXException { throw ex; }
-    }
-
-    /** Exposes checked slices without giving SAX ownership of the caller's stream. */
-    private final class CheckedBytes extends InputStream {
-        @Override public int read() {
-            return availableSlice() ? b[position++] & 0xff : -1;
-        }
-
-        @Override public int read(final byte[] target, final int offset, final int length) {
-            Objects.checkFromIndexSize(offset, length, target.length);
-            if (length == 0) return 0;
-            if (!availableSlice()) return -1;
-            final int count = Math.min(length, end - position);
-            System.arraycopy(b, position, target, offset, count);
-            position += count;
-            return count;
         }
     }
 
@@ -264,8 +206,8 @@ final class XmlValidator extends ByteScanner {
         final int last = n - delimiter.length;
         int i = position;
         while (i <= last) {
-            if (b[i] == delimiter[0]
-                    && Arrays.equals(b, i, i + delimiter.length, delimiter, 0, delimiter.length)) break;
+            if (b[i] == delimiter[0] && Arrays.equals(b, i, i + delimiter.length, delimiter, 0, delimiter.length))
+                break;
             i++;
         }
         if (section == Section.CDATA) countText(i - position);
@@ -281,5 +223,77 @@ final class XmlValidator extends ByteScanner {
             throw limit("Document text exceeds " + limits.maxTextBytes + " bytes", position);
         }
         textBytes += count;
+    }
+
+    private enum Section {
+        COMMENT("-->"), CDATA("]]>"), PI("?>");
+        final byte[] terminator;
+
+        Section(final String terminator) {
+            this.terminator = terminator.getBytes(StandardCharsets.US_ASCII);
+        }
+    }
+
+    private final class Policy extends DefaultHandler {
+        private Locator locator;
+        private boolean root = true;
+
+        @Override
+        public void setDocumentLocator(final Locator locator) {
+            this.locator = locator;
+        }
+
+        @Override
+        public void startElement(final String uri, final String local, final String name, final Attributes attributes) {
+            if (locator instanceof Locator2 version && "1.1".equals(version.getXMLVersion())) {
+                throw forbidden("XML 1.1");
+            }
+            if ("http://www.w3.org/2001/XInclude".equals(uri) && ("include".equals(local) || "fallback".equals(local))) {
+                throw forbidden("XInclude");
+            }
+            if (namespacePolicy != null && !namespacePolicy.accepts(root, uri, local)) {
+                throw new XmlException(XmlException.Reason.NAMESPACE_MISMATCH, "Element does not match the namespace policy" + location(), null);
+            }
+            root = false;
+        }
+
+        @Override
+        public InputSource resolveEntity(final String publicId, final String systemId) {
+            throw forbidden("External entity resolution");
+        }
+
+        private XmlException forbidden(final String feature) {
+            return new XmlException(XmlException.Reason.FORBIDDEN_FEATURE, feature + " is prohibited" + location(), null);
+        }
+
+        private String location() {
+            return locator == null ? "" : " at line " + locator.getLineNumber() + ", column " + locator.getColumnNumber();
+        }
+
+        @Override
+        public void error(final SAXParseException ex) throws SAXException {
+            throw ex;
+        }
+    }
+
+    /**
+     * Exposes checked slices without giving SAX ownership of the caller's stream.
+     */
+    private final class CheckedBytes extends InputStream {
+        @Override
+        public int read() {
+            return availableSlice() ? b[position++] & 0xff : -1;
+        }
+
+        @Override
+        public int read(final byte[] target, final int offset, final int length) {
+            Objects.checkFromIndexSize(offset, length, target.length);
+            if (length == 0) return 0;
+            if (!availableSlice()) return -1;
+            final int count = Math.min(length, end - position);
+            System.arraycopy(b, position, target, offset, count);
+            position += count;
+            return count;
+        }
     }
 }

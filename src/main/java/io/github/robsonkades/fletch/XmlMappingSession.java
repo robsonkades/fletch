@@ -73,8 +73,8 @@ public final class XmlMappingSession<T> implements AutoCloseable {
      * @return the finisher's result, possibly null
      * @throws IllegalStateException if called from another thread, after close,
      *                               or recursively during extraction
-     * @throws NullPointerException if xml is null and the session is available
-     * @throws XmlException if a limit is exceeded or scanned content is malformed
+     * @throws NullPointerException  if xml is null and the session is available
+     * @throws XmlException          if a limit is exceeded or scanned content is malformed
      */
     public T extract(final byte[] xml) {
         final XmlMappingEngine<T> current = begin();
@@ -93,8 +93,8 @@ public final class XmlMappingSession<T> implements AutoCloseable {
      * @return the finisher's result, possibly null
      * @throws IllegalStateException if called from another thread, after close,
      *                               or recursively during extraction
-     * @throws NullPointerException if xml is null and the session is available
-     * @throws XmlException if a limit is exceeded or scanned content is malformed
+     * @throws NullPointerException  if xml is null and the session is available
+     * @throws XmlException          if a limit is exceeded or scanned content is malformed
      */
     public T extract(final String xml) {
         final XmlMappingEngine<T> current = begin();
@@ -116,9 +116,9 @@ public final class XmlMappingSession<T> implements AutoCloseable {
      * @return the finisher's result, possibly null
      * @throws IllegalStateException if called from another thread, after close,
      *                               or recursively during extraction
-     * @throws NullPointerException if xml is null and the session is available
-     * @throws XmlException if a limit is exceeded, scanned content is malformed,
-     *                      or reading fails; I/O failures preserve their cause
+     * @throws NullPointerException  if xml is null and the session is available
+     * @throws XmlException          if a limit is exceeded, scanned content is malformed,
+     *                               or reading fails; I/O failures preserve their cause
      */
     public T extract(final InputStream xml) {
         final XmlMappingEngine<T> current = begin();

@@ -47,19 +47,46 @@ abstract class ByteScanner {
     static final int MAX_ATTRIBUTES = 1024;
     private static final int RETAIN = 1 << 20;
     private static final int MAX_DECLARATION_BYTES = 4096;
-
+    private static final int TAG_SPACE = 0;
+    private static final int TAG_NAME = 1;
+    private static final int TAG_EQUALS = 2;
+    private static final int TAG_QUOTE = 3;
+    private static final int TAG_VALUE = 4;
+    /**
+     * Largest array the JVM can reliably allocate; also the document-size ceiling for buffered streams.
+     */
+    private static final int MAX_ARRAY = Integer.MAX_VALUE - 8;
+    private static final byte[] ENCODING = "encoding".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] VERSION = "version".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] STANDALONE = "standalone".getBytes(StandardCharsets.US_ASCII);
     final int window;
-
     XmlLimits limits = XmlLimits.defaults();
-    private long inputBytes;
-    private boolean asciiInput;
-    private long elements;
-    private long lastElementOffset = -1;
-
     // Verify end tags inside skipped subtrees instead of only counting them.
     boolean strictSkip;
     // All nested captures share the prefix evicted from the oldest open fragment.
     long fragmentStart = -1;
+    // Document view being scanned (caller bytes, the window, or a transcode buffer).
+    byte[] b;
+    int n;
+    int scanFrom;
+    // Streaming source; null while scanning fully-buffered input.
+    InputStream src;
+    boolean eof;
+    long base;      // absolute source offset of b[0]
+    // Scratch for cooked values (entity decode, CR / attribute normalization).
+    byte[] cook = new byte[256];
+    int cookLen;
+    byte[] io;      // sliding window / stream buffer
+    byte[] trans;   // transcode output buffer
+    // Result span of the last readLeafText call: valA[valS, valE), empty when
+    // the element was blank. Consumed immediately by the engine.
+    byte[] valA;
+    int valS;
+    int valE;
+    private long inputBytes;
+    private boolean asciiInput;
+    private long elements;
+    private long lastElementOffset = -1;
     private byte[] fragmentPrefix;
     private int[] nameSpans = new int[32];
     private byte[] nameBytes;
@@ -68,7 +95,6 @@ abstract class ByteScanner {
     // Both arrays are bounded by MAX_ATTRIBUTES and contain no document references.
     private int[] attributeTable;
     private int attributeMask;
-
     // Anchored token scans resume after a short read. Absolute keys survive window
     // compaction; saved tag spans are shifted only when their window moves.
     private long scannedNameStart = -1;
@@ -79,44 +105,66 @@ abstract class ByteScanner {
     private long tagStart = -1;
     private long tagBase;
     private int tagScan, tagState, tagCount;
+
+    // ------------------------------------------------------------------ window refill
     private int tagAttrStart, tagAttrEnd, tagValueStart, tagQuote;
     private boolean tagSpace;
-
-    private static final int TAG_SPACE = 0;
-    private static final int TAG_NAME = 1;
-    private static final int TAG_EQUALS = 2;
-    private static final int TAG_QUOTE = 3;
-    private static final int TAG_VALUE = 4;
-
-    // Document view being scanned (caller bytes, the window, or a transcode buffer).
-    byte[] b;
-    int n;
-    int scanFrom;
-
-    // Streaming source; null while scanning fully-buffered input.
-    InputStream src;
-    boolean eof;
-    long base;      // absolute source offset of b[0]
-
-    // Scratch for cooked values (entity decode, CR / attribute normalization).
-    byte[] cook = new byte[256];
-    int cookLen;
-
-    byte[] io;      // sliding window / stream buffer
-    byte[] trans;   // transcode output buffer
-
-    // Result span of the last readLeafText call: valA[valS, valE), empty when
-    // the element was blank. Consumed immediately by the engine.
-    byte[] valA;
-    int valS;
-    int valE;
     private int textBytes;
 
     ByteScanner(final int window) {
         this.window = Math.max(window, 16);
     }
 
-    // ------------------------------------------------------------------ window refill
+    private static boolean ciEquals(final byte[] a, final int s, final int e, final String lower) {
+        if (e - s != lower.length()) {
+            return false;
+        }
+        for (int i = 0; i < lower.length(); i++) {
+            int c = a[s + i] & 0xFF;
+            if (c >= 'A' && c <= 'Z') c |= 0x20;
+            if (c != lower.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static int latin1OutputLength(final int inputLength, final int highBytes) {
+        final long length = (long) inputLength + highBytes;
+        if (length > MAX_ARRAY) {
+            throw new XmlException(XmlException.Reason.LIMIT_EXCEEDED,
+                    "Transcoded Latin-1 document exceeds " + MAX_ARRAY + " UTF-8 bytes", null);
+        }
+        return (int) length;
+    }
+
+    private static int hexDigit(final int c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+
+    private static boolean xmlSpace(final byte c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    }
+
+    static int lstrip(final byte[] a, int s, final int e) {
+        while (s < e && (a[s] & 0xFF) <= ' ') s++;
+        return s;
+    }
+
+    static int rstrip(final byte[] a, final int s, int e) {
+        while (e > s && (a[e - 1] & 0xFF) <= ' ') e--;
+        return e;
+    }
+
+    private static boolean allWs(final byte[] a, final int s, final int e) {
+        for (int j = s; j < e; j++) {
+            if ((a[j] & 0xFF) > ' ') return false;
+        }
+        return true;
+    }
 
     /**
      * Makes progress on the streaming source while preserving
@@ -163,10 +211,11 @@ abstract class ByteScanner {
         }
     }
 
-    /** Largest array the JVM can reliably allocate; also the document-size ceiling for buffered streams. */
-    private static final int MAX_ARRAY = Integer.MAX_VALUE - 8;
+    // ------------------------------------------------------------------ encoding detection
 
-    /** Reads the remaining stream fully — for engines that buffer whole documents. */
+    /**
+     * Reads the remaining stream fully — for engines that buffer whole documents.
+     */
     final void drainFully() {
         try {
             while (!eof) {
@@ -195,7 +244,9 @@ abstract class ByteScanner {
         src = null;
     }
 
-    /** Restrict read-ahead to the remaining original-byte budget. */
+    /**
+     * Restrict read-ahead to the remaining original-byte budget.
+     */
     private int readInput() throws IOException {
         final int length = (int) Math.min(b.length - n, limits.maxInputBytes - inputBytes);
         int read = src.read(b, n, length);
@@ -213,7 +264,9 @@ abstract class ByteScanner {
         return read;
     }
 
-    /** One-byte lookahead distinguishes an exact-size stream from an oversized one. */
+    /**
+     * One-byte lookahead distinguishes an exact-size stream from an oversized one.
+     */
     private void probeInputEnd() {
         try {
             if (src.read() >= 0) {
@@ -246,7 +299,9 @@ abstract class ByteScanner {
         lastElementOffset = -1;
     }
 
-    /** Initialize the scan window and check the byte encoding before parsing. */
+    /**
+     * Initialize the scan window and check the byte encoding before parsing.
+     */
     final void beginEncodedStream(final InputStream input) {
         beginStream(input);
         while (n < 512 && n < limits.maxInputBytes && more(0) >= 0) {
@@ -270,7 +325,9 @@ abstract class ByteScanner {
         limits = XmlLimits.defaults();
     }
 
-    /** Drops outlier scratch buffers before either engine is returned to a pool. */
+    /**
+     * Drops outlier scratch buffers before either engine is returned to a pool.
+     */
     final void trimForReuse() {
         limits = XmlLimits.defaults();
         if (io != null && io.length > RETAIN) io = null;
@@ -282,7 +339,9 @@ abstract class ByteScanner {
         if (attributeSpans != null && attributeSpans.length > RETAIN / Integer.BYTES) attributeSpans = null;
     }
 
-    /** Preserve only the part of this window belonging to the open fragment. */
+    /**
+     * Preserve only the part of this window belonging to the open fragment.
+     */
     private void saveFragmentPrefix(final int end) {
         final int length = fragmentLength(fragmentStart, end);
         final int from = (int) Math.max(0L, fragmentStart - base);
@@ -303,7 +362,9 @@ abstract class ByteScanner {
         return (int) length;
     }
 
-    /** Select the literal UTF-8 span into the same value slots used by text bindings. */
+    /**
+     * Select the literal UTF-8 span into the same value slots used by text bindings.
+     */
     final void selectFragment(final long start, final int end) {
         final int length = fragmentLength(start, end);
         if (start >= base) {
@@ -319,8 +380,6 @@ abstract class ByteScanner {
         if (invalid >= 0) throw new XmlException("Invalid UTF-8 or XML character data (byte offset "
                 + (start + invalid - valS) + ")");
     }
-
-    // ------------------------------------------------------------------ encoding detection
 
     final void prepare(final byte[] doc, final int len, final boolean sniff) {
         resetTokenScans();
@@ -342,7 +401,9 @@ abstract class ByteScanner {
         }
     }
 
-    /** Verify UTF-16 and count UTF-8 bytes before the String encoder can replace malformed input. */
+    /**
+     * Verify UTF-16 and count UTF-8 bytes before the String encoder can replace malformed input.
+     */
     final void checkStringSize(final String xml) {
         checkInputSize(xml.length()); // Each UTF-16 code unit contributes at least one byte.
         long length = 0;
@@ -362,7 +423,9 @@ abstract class ByteScanner {
         }
     }
 
-    /** Called once a start tag is identified, before allocating its cursor or draft. */
+    /**
+     * Called once a start tag is identified, before allocating its cursor or draft.
+     */
     final void checkElement(final int depth, final int offset) {
         if (limits == XmlLimits.defaults()) return;
         if (depth > limits.maxDepth) throw limit("Element depth exceeds " + limits.maxDepth, offset);
@@ -378,7 +441,9 @@ abstract class ByteScanner {
         return n >= 3 && b[0] == (byte) 0xEF && b[1] == (byte) 0xBB && b[2] == (byte) 0xBF ? 3 : 0;
     }
 
-    /** Called after the initial stream read or directly on a fully buffered byte input. */
+    /**
+     * Called after the initial stream read or directly on a fully buffered byte input.
+     */
     final void detectEncoding() {
         scanFrom = utf8BomLength();
         Charset utf16 = null;
@@ -420,13 +485,17 @@ abstract class ByteScanner {
         }
     }
 
+    // ------------------------------------------------------------------ leaf text
+
     private void validateAscii(final int start, final int end) {
         for (int i = start; i < end; i++) {
             if (b[i] < 0) throw fail("Non-ASCII byte in US-ASCII input", i);
         }
     }
 
-    /** Read through the declaration terminator before choosing a decoder. */
+    /**
+     * Read through the declaration terminator before choosing a decoder.
+     */
     private Charset declaredEncoding() {
         final int start = scanFrom;
         if (n - start < 6 || b[start] != '<' || b[start + 1] != '?' || b[start + 2] != 'x'
@@ -470,10 +539,6 @@ abstract class ByteScanner {
         return encoding;
     }
 
-    private static final byte[] ENCODING = "encoding".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] VERSION = "version".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] STANDALONE = "standalone".getBytes(StandardCharsets.US_ASCII);
-
     private Charset encodingName(final int s, final int e) {
         if (ciEquals(b, s, e, "utf-8") || ciEquals(b, s, e, "utf8")) return StandardCharsets.UTF_8;
         if (ciEquals(b, s, e, "us-ascii") || ciEquals(b, s, e, "ascii")) return StandardCharsets.US_ASCII;
@@ -483,29 +548,6 @@ abstract class ByteScanner {
         if (ciEquals(b, s, e, "utf-16le")) return StandardCharsets.UTF_16LE;
         if (ciEquals(b, s, e, "utf-16be")) return StandardCharsets.UTF_16BE;
         throw fail("Unsupported encoding: " + new String(b, s, e - s, StandardCharsets.ISO_8859_1), s);
-    }
-
-    private static boolean ciEquals(final byte[] a, final int s, final int e, final String lower) {
-        if (e - s != lower.length()) {
-            return false;
-        }
-        for (int i = 0; i < lower.length(); i++) {
-            int c = a[s + i] & 0xFF;
-            if (c >= 'A' && c <= 'Z') c |= 0x20;
-            if (c != lower.charAt(i)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    static int latin1OutputLength(final int inputLength, final int highBytes) {
-        final long length = (long) inputLength + highBytes;
-        if (length > MAX_ARRAY) {
-            throw new XmlException(XmlException.Reason.LIMIT_EXCEEDED,
-                    "Transcoded Latin-1 document exceeds " + MAX_ARRAY + " UTF-8 bytes", null);
-        }
-        return (int) length;
     }
 
     private void latin1(final byte[] a, final int from, final int lim) {
@@ -545,8 +587,6 @@ abstract class ByteScanner {
         scanFrom = 0;
     }
 
-    // ------------------------------------------------------------------ leaf text
-
     /**
      * Reads the text content of a leaf element starting just after its start
      * tag, verifying the end tag against the complete expected name bytes.
@@ -570,8 +610,7 @@ abstract class ByteScanner {
         int scan = start;
         int lt;
         while (true) {
-            lt = dirty ? Swar.memchr(b, scan, n, '<')
-                       : Swar.memchr3(b, scan, n, '<', '&', '\r');
+            lt = dirty ? Swar.memchr(b, scan, n, '<') : Swar.memchr3(b, scan, n, '<', '&', '\r');
             if (lt >= 0 && b[lt] != '<') {
                 dirty = true;
                 scan = lt + 1;
@@ -631,14 +670,18 @@ abstract class ByteScanner {
         return readLeafMixed(name, off, len, lt, depth);
     }
 
-    /** Spill a near-limit value so its closing markup need not fit beside it in the window. */
+    /**
+     * Spill a near-limit value so its closing markup need not fit beside it in the window.
+     */
     private int readLongLeaf(final byte[] name, final int off, final int len, int start, final int depth) {
         cookLen = 0;
         final int lt = readTextRun(start);
         return readLeafMixed(name, off, len, lt, depth);
     }
 
-    /** Rare leaf shapes: CDATA sections, comments, PIs or child elements. */
+    /**
+     * Rare leaf shapes: CDATA sections, comments, PIs or child elements.
+     */
     private int readLeafMixed(final byte[] name, final int off, final int len, final int firstLt, final int depth) {
         int i = firstLt;
         int d = 1;
@@ -730,7 +773,9 @@ abstract class ByteScanner {
         }
     }
 
-    /** Consume a mixed-content text run without splitting references or UTF-8 sequences. */
+    /**
+     * Consume a mixed-content text run without splitting references or UTF-8 sequences.
+     */
     private int readTextRun(int start) {
         final int mark = cookLen;
         boolean nonWs = false;
@@ -755,7 +800,9 @@ abstract class ByteScanner {
         }
     }
 
-    /** Keep the current reference across refills, searching only newly arrived bytes. */
+    /**
+     * Keep the current reference across refills, searching only newly arrived bytes.
+     */
     private int readReference(int amp) {
         int scan = amp + 1;
         int end;
@@ -841,7 +888,9 @@ abstract class ByteScanner {
         if (allWs(cook, mark, cookLen)) cookLen = mark;
     }
 
-    /** Entity references and CR normalization for element text. */
+    /**
+     * Entity references and CR normalization for element text.
+     */
     private void decodeText(final int s, final int e) {
         ensureCook(cookLen + (e - s));
         int j = s;
@@ -912,13 +961,6 @@ abstract class ByteScanner {
         return semi + 1;
     }
 
-    private static int hexDigit(final int c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    }
-
     private void appendCodePoint(final int cp) {
         ensureCook(cookLen + 4);
         if (cp < 0x80) {
@@ -957,15 +999,22 @@ abstract class ByteScanner {
         textBytes += length;
     }
 
+    // ------------------------------------------------------------------ attribute values
+
     private void checkRemainingText(final int length, final int offset) {
-        if (length > limits.maxTextBytes - textBytes) throw limit("Text value exceeds " + limits.maxTextBytes + " bytes", offset);
+        if (length > limits.maxTextBytes - textBytes)
+            throw limit("Text value exceeds " + limits.maxTextBytes + " bytes", offset);
     }
 
     final boolean nameMatches(final byte[] expected, final int off, final int len, final int s, final int e) {
         return e - s == len && Arrays.equals(expected, off, off + len, b, s, e);
     }
 
-    /** Buffered input keeps spans; streaming copies active names into one reusable arena. */
+    // ------------------------------------------------------------------ structural scanning
+
+    /**
+     * Buffered input keeps spans; streaming copies active names into one reusable arena.
+     */
     private void pushName(final int depth, final int s, final int e) {
         final int at = depth << 1;
         if (at == nameSpans.length) nameSpans = Arrays.copyOf(nameSpans, at << 1);
@@ -992,9 +1041,9 @@ abstract class ByteScanner {
         return nameMatches(src == null ? b : nameBytes, start, nameSpans[at + 1] - start, s, e);
     }
 
-    // ------------------------------------------------------------------ attribute values
-
-    /** True when a raw attribute value needs entity decoding or whitespace normalization. */
+    /**
+     * True when a raw attribute value needs entity decoding or whitespace normalization.
+     */
     final boolean attrDirty(final int vs, final int ve) {
         for (int j = vs; j < ve; j++) {
             final int c = b[j] & 0xFF;
@@ -1005,7 +1054,9 @@ abstract class ByteScanner {
         return false;
     }
 
-    /** Cooks a dirty attribute value (entities, whitespace normalization) into {@link #cook}. */
+    /**
+     * Cooks a dirty attribute value (entities, whitespace normalization) into {@link #cook}.
+     */
     final void cookAttrValue(final int vs, final int ve) {
         cookLen = 0;
         ensureCook(ve - vs);
@@ -1027,8 +1078,6 @@ abstract class ByteScanner {
             }
         }
     }
-
-    // ------------------------------------------------------------------ structural scanning
 
     /**
      * Crosses an entire unmatched subtree, starting just after its start
@@ -1171,7 +1220,9 @@ abstract class ByteScanner {
         }
     }
 
-    /** Skips past {@code ]]>} with the same two-byte-tail strategy. */
+    /**
+     * Skips past {@code ]]>} with the same two-byte-tail strategy.
+     */
     private int skipCdata(final int start) {
         int j = start;
         while (true) {
@@ -1211,7 +1262,9 @@ abstract class ByteScanner {
         }
     }
 
-    /** Skips past {@code ?>}, retaining a one-byte tail across refills. */
+    /**
+     * Skips past {@code ?>}, retaining a one-byte tail across refills.
+     */
     final int skipPi(final int i) {
         int j = i + 2;
         while (true) {
@@ -1228,7 +1281,9 @@ abstract class ByteScanner {
         }
     }
 
-    /** Scans to the end of a name; returning {@code n} means "ran out of window". */
+    /**
+     * Scans to the end of a name; returning {@code n} means "ran out of window".
+     */
     final int nameEnd(final int s) {
         if (src == null) return scanName(s, s);
         final long absolute = base + s;
@@ -1282,13 +1337,20 @@ abstract class ByteScanner {
                 for (int k = 0; k < count; k++) attributeSpans[k] -= shift;
             }
         }
-        scan: while (true) {
+        scan:
+        while (true) {
             switch (state) {
                 case TAG_SPACE:
-                    while (j < n && xmlSpace(b[j])) { j++; space = true; }
+                    while (j < n && xmlSpace(b[j])) {
+                        j++;
+                        space = true;
+                    }
                     if (j >= n) break scan;
                     final int c = b[j] & 0xFF;
-                    if (c == '>') { tagStart = -1; return j; }
+                    if (c == '>') {
+                        tagStart = -1;
+                        return j;
+                    }
                     if (c == '/') {
                         if (j + 1 >= n) break scan;
                         if (b[j + 1] != '>') throw fail("Malformed empty-element tag", j);
@@ -1360,7 +1422,9 @@ abstract class ByteScanner {
         return -1;
     }
 
-    /** Keep the small-tag path allocation-free after its first use. */
+    /**
+     * Keep the small-tag path allocation-free after its first use.
+     */
     private void checkAttributeDuplicate(final int start, final int end, final int count) {
         // Restart at the ninth attribute of each tag, including after a failed parse.
         // Grow at half occupancy; count is the number of span ints, not attributes.
@@ -1398,10 +1462,6 @@ abstract class ByteScanner {
         return (folded ^ (folded >>> 13)) & attributeMask;
     }
 
-    private static boolean xmlSpace(final byte c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-    }
-
     /**
      * Consumes optional whitespace and the {@code >} of an end tag,
      * returning the next position, or {@code -1} at the window limit.
@@ -1424,23 +1484,6 @@ abstract class ByteScanner {
         scannedNameStart = -1;
         closingStart = -1;
         tagStart = -1;
-    }
-
-    static int lstrip(final byte[] a, int s, final int e) {
-        while (s < e && (a[s] & 0xFF) <= ' ') s++;
-        return s;
-    }
-
-    static int rstrip(final byte[] a, final int s, int e) {
-        while (e > s && (a[e - 1] & 0xFF) <= ' ') e--;
-        return e;
-    }
-
-    private static boolean allWs(final byte[] a, final int s, final int e) {
-        for (int j = s; j < e; j++) {
-            if ((a[j] & 0xFF) > ' ') return false;
-        }
-        return true;
     }
 
     final XmlException fail(final String message, final int offset) {
