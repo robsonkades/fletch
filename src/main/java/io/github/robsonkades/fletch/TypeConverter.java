@@ -100,7 +100,9 @@ final class TypeConverter {
         return convertText(str(a, s, e), type);
     }
 
-    /** Default-method bridge: preserves existing XmlValue implementations and byte accessors. */
+    /**
+     * Default-method bridge: preserves existing XmlValue implementations and byte accessors.
+     */
     @SuppressWarnings({"unchecked", "rawtypes"})
     static <T> T convert(final XmlValue value, final Class<T> type) {
         Objects.requireNonNull(type, "type");
@@ -155,7 +157,9 @@ final class TypeConverter {
         return (short) value;
     }
 
-    /** Parses ordinary ISO dates directly; other forms and errors retain the JDK parser. */
+    /**
+     * Parses ordinary ISO dates directly; other forms and errors retain the JDK parser.
+     */
     private static LocalDate parseLocalDate(final byte[] a, final int s, final int e) {
         if (e - s == 10 && a[s + 4] == '-' && a[s + 7] == '-') {
             final int year = d4(a, s);

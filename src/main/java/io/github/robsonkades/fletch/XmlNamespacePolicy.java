@@ -20,7 +20,9 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** Expected document element and namespace bindings for selected element names. Immutable and reusable. */
+/**
+ * Expected document element and namespace bindings for selected element names. Immutable and reusable.
+ */
 public final class XmlNamespacePolicy {
     private final String rootName;
     private final Map<String, String> namespaces;
@@ -38,11 +40,12 @@ public final class XmlNamespacePolicy {
      * root's name) to one namespace URI throughout the document. Prefixes may vary.
      * Other element names and all attributes are outside this policy. A listed
      * descendant may be absent or repeated.
-     * @param root expected document element
+     *
+     * @param root     expected document element
      * @param elements additional element names to protect wherever they occur
      * @return a reusable policy
      * @throws IllegalArgumentException for an empty or qualified local part, or conflicting URI bindings
-     * @throws NullPointerException if any argument or element is null
+     * @throws NullPointerException     if any argument or element is null
      */
     public static XmlNamespacePolicy of(final QName root, final QName... elements) {
         return new XmlNamespacePolicy(root, Objects.requireNonNull(elements, "elements"));

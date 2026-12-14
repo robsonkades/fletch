@@ -75,23 +75,32 @@ public final class XmlLimits {
 
     /**
      * Returns the existing extraction ceilings without additional limits.
+     *
      * @return the shared, immutable default limits
      */
-    public static XmlLimits defaults() { return DEFAULTS; }
+    public static XmlLimits defaults() {
+        return DEFAULTS;
+    }
 
     /**
      * Returns the default profile for whole-document validation. It allows 2 MiB of
      * original input, depth 64, 20,000 elements, 256 UTF-8 bytes per name,
      * 64 attributes per element and 1 MiB of text.
+     *
      * @return shared immutable limits suitable as a starting point for untrusted documents
      */
-    public static XmlLimits untrustedInput() { return UNTRUSTED_INPUT; }
+    public static XmlLimits untrustedInput() {
+        return UNTRUSTED_INPUT;
+    }
 
     /**
      * Starts a resource limit configuration.
+     *
      * @return a fresh builder initialized with the default limits
      */
-    public static Builder builder() { return new Builder(); }
+    public static Builder builder() {
+        return new Builder();
+    }
 
     /**
      * Returns the maximum original input size, in bytes, including a BOM or
@@ -107,19 +116,27 @@ public final class XmlLimits {
      *
      * @return the input byte limit; {@link Long#MAX_VALUE} adds no limit
      */
-    public long maxInputBytes() { return maxInputBytes; }
+    public long maxInputBytes() {
+        return maxInputBytes;
+    }
 
     /**
      * Returns the depth limit, counting the document element as depth 1.
+     *
      * @return maximum element depth
      */
-    public int maxDepth() { return maxDepth; }
+    public int maxDepth() {
+        return maxDepth;
+    }
 
     /**
      * Returns the element count limit, including empty elements and skipped subtrees.
+     *
      * @return maximum distinct start tags scanned
      */
-    public long maxElements() { return maxElements; }
+    public long maxElements() {
+        return maxElements;
+    }
 
     /**
      * Returns the maximum UTF-8 byte length of an element or attribute name,
@@ -129,13 +146,18 @@ public final class XmlLimits {
      *
      * @return the name byte limit
      */
-    public int maxNameBytes() { return maxNameBytes; }
+    public int maxNameBytes() {
+        return maxNameBytes;
+    }
 
     /**
      * Returns the attribute count limit, including namespace declarations.
+     *
      * @return maximum attributes per scanned start tag
      */
-    public int maxAttributesPerElement() { return maxAttributesPerElement; }
+    public int maxAttributesPerElement() {
+        return maxAttributesPerElement;
+    }
 
     /**
      * Returns the maximum UTF-8 content bytes per selected text value or per
@@ -145,15 +167,22 @@ public final class XmlLimits {
      *
      * @return the content byte limit
      */
-    public int maxTextBytes() { return maxTextBytes; }
+    public int maxTextBytes() {
+        return maxTextBytes;
+    }
 
     /**
      * Returns the maximum UTF-8 size of one captured element, including its tags.
+     *
      * @return the fragment byte limit (16 MiB by default)
      */
-    public int maxFragmentBytes() { return maxFragmentBytes; }
+    public int maxFragmentBytes() {
+        return maxFragmentBytes;
+    }
 
-    /** Mutable configuration builder; use one thread while constructing limits. */
+    /**
+     * Mutable configuration builder; use one thread while constructing limits.
+     */
     public static final class Builder {
         private long maxInputBytes = Long.MAX_VALUE;
         private int maxDepth = Integer.MAX_VALUE;
@@ -163,10 +192,12 @@ public final class XmlLimits {
         private int maxTextBytes = 16 * 1024 * 1024;
         private int maxFragmentBytes = 16 * 1024 * 1024;
 
-        private Builder() {}
+        private Builder() {
+        }
 
         /**
          * Sets the original input byte limit. See {@link XmlLimits#maxInputBytes()}.
+         *
          * @param value positive maximum; {@link Long#MAX_VALUE} adds no limit
          * @return this builder
          * @throws IllegalArgumentException if value is not positive
@@ -179,6 +210,7 @@ public final class XmlLimits {
 
         /**
          * Sets the element depth limit, including skipped and self-closing elements.
+         *
          * @param value positive maximum; the document element has depth 1
          * @return this builder
          * @throws IllegalArgumentException if value is not positive
@@ -191,6 +223,7 @@ public final class XmlLimits {
 
         /**
          * Sets the distinct scanned element limit. Cursor replays are counted once.
+         *
          * @param value positive maximum; {@link Long#MAX_VALUE} adds no limit
          * @return this builder
          * @throws IllegalArgumentException if value is not positive
@@ -203,6 +236,7 @@ public final class XmlLimits {
 
         /**
          * Sets the element and attribute name limit, measured in UTF-8 bytes.
+         *
          * @param value positive maximum
          * @return this builder
          * @throws IllegalArgumentException if value is not positive
@@ -215,6 +249,7 @@ public final class XmlLimits {
 
         /**
          * Sets the attribute count limit. Zero permits only attribute-free elements.
+         *
          * @param value maximum from 0 through the implementation ceiling of 1,024
          * @return this builder
          * @throws IllegalArgumentException if value is outside that range
@@ -229,6 +264,7 @@ public final class XmlLimits {
 
         /**
          * Sets the selected text and scanned attribute content limit.
+         *
          * @param value maximum from 0 through the implementation ceiling of 16 MiB
          * @return this builder
          * @throws IllegalArgumentException if value is outside that range
@@ -243,6 +279,7 @@ public final class XmlLimits {
 
         /**
          * Limits each elementXml result, including markup, after transcoding to UTF-8.
+         *
          * @param value nonnegative maximum in bytes
          * @return this builder
          * @throws IllegalArgumentException if value is negative
@@ -255,8 +292,11 @@ public final class XmlLimits {
 
         /**
          * Captures this builder's configuration.
+         *
          * @return a new immutable snapshot, unaffected by later changes to this builder
          */
-        public XmlLimits build() { return new XmlLimits(this); }
+        public XmlLimits build() {
+            return new XmlLimits(this);
+        }
     }
 }

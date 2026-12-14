@@ -49,42 +49,39 @@ import java.util.Objects;
  */
 final class XmlCursorImpl implements XmlCursor {
 
-    /** One forward scan position, shared by the chain of live cursors over it. */
-    static final class Ctx {
-        int pos;
-        XmlCursorImpl owner;
-    }
-
     private static final int MISS = -2;
     private static final int LIVE = -1;
     private static final String[] DOCUMENT_ELEMENT = new String[0];
-
     private final XmlCursorEngine eng;
     private final Ctx ctx;
     private final int depth;
-
     // Start-tag identity: name span (nameS < 0 marks the synthetic root
     // cursor) and attribute region. End tags compare the complete name span.
     private final int nameS;
     private final int nameE;
     private final int attrS;
     private final int attrE;
-
-    /** Allocated only when a request scans past a sibling. */
+    /**
+     * Allocated only when a request scans past a sibling.
+     */
     private PendingSpans pending;
-
-    /** Logical exhaustion: misses and {@link #skip} stop serving requests. */
+    /**
+     * Logical exhaustion: misses and {@link #skip} stop serving requests.
+     */
     private boolean closed;
-
-    /** True once this element's own end tag was consumed from its context. */
+    /**
+     * True once this element's own end tag was consumed from its context.
+     */
     private boolean endConsumed;
-
-    /** Root cursor only: a second top-level element is a hard error. */
+    /**
+     * Root cursor only: a second top-level element is a hard error.
+     */
     private boolean rootElementSeen;
-
     private String tag;
 
-    /** Root cursor, positioned before the document element. */
+    /**
+     * Root cursor, positioned before the document element.
+     */
     XmlCursorImpl(final XmlCursorEngine eng, final Ctx ctx) {
         this.eng = eng;
         this.ctx = ctx;
@@ -95,7 +92,9 @@ final class XmlCursorImpl implements XmlCursor {
         this.attrE = 0;
     }
 
-    /** Element cursor, positioned just after the element's start tag. */
+    /**
+     * Element cursor, positioned just after the element's start tag.
+     */
     private XmlCursorImpl(final XmlCursorEngine eng, final Ctx ctx, final int nameS, final int nameE,
                           final int attrS, final int attrE, final boolean selfClosed, final int depth) {
         this.eng = eng;
@@ -110,10 +109,6 @@ final class XmlCursorImpl implements XmlCursor {
             this.endConsumed = true;
         }
     }
-
-    // -------------------------------------------------------------------------
-    // XmlCursor interface
-    // -------------------------------------------------------------------------
 
     @Override
     public boolean exists(final String name) {
@@ -134,6 +129,10 @@ final class XmlCursorImpl implements XmlCursor {
         }
         return true;
     }
+
+    // -------------------------------------------------------------------------
+    // XmlCursor interface
+    // -------------------------------------------------------------------------
 
     @Override
     public <T> T child(final String name, final XmlExtractor<T> extractor) {
@@ -260,10 +259,6 @@ final class XmlCursorImpl implements XmlCursor {
         closed = true;
     }
 
-    // -------------------------------------------------------------------------
-    // Child location: buffered spans first, then the live scan
-    // -------------------------------------------------------------------------
-
     /**
      * Finds the next direct child matching {@code one} (or any of
      * {@code any}). Returns a pending-quad index, {@link #LIVE} with the hit
@@ -277,6 +272,10 @@ final class XmlCursorImpl implements XmlCursor {
         }
         return liveLocate(one, any);
     }
+
+    // -------------------------------------------------------------------------
+    // Child location: buffered spans first, then the live scan
+    // -------------------------------------------------------------------------
 
     /**
      * Scans forward in this scope for the next matching direct child,
@@ -390,7 +389,9 @@ final class XmlCursorImpl implements XmlCursor {
         }
     }
 
-    /** Builds a cursor replaying a buffered sibling, on its own context. */
+    /**
+     * Builds a cursor replaying a buffered sibling, on its own context.
+     */
     private XmlCursorImpl replayCursor(final int q) {
         final int s = pending.spans[q << 2];
         pending.remove(q);
@@ -403,10 +404,6 @@ final class XmlCursorImpl implements XmlCursor {
         replay.owner = cur;
         return cur;
     }
-
-    // -------------------------------------------------------------------------
-    // Values
-    // -------------------------------------------------------------------------
 
     private <T> T readValue(final int q, final Class<T> type) {
         if (q == MISS) return null;
@@ -424,66 +421,21 @@ final class XmlCursorImpl implements XmlCursor {
         return convert(type);
     }
 
+    // -------------------------------------------------------------------------
+    // Values
+    // -------------------------------------------------------------------------
+
     private <T> T convert(final Class<T> type) {
         return TypeConverter.convert(eng.valA, eng.valS, eng.valE, type);
-    }
-
-    // -------------------------------------------------------------------------
-    // Pending spans and name matching
-    // -------------------------------------------------------------------------
-
-    /** Array-backed links avoid copying all later siblings on every replay. */
-    private static final class PendingSpans {
-        // Quads of (nameS, nameE, previous, next); -1 ends a chain.
-        private int[] spans = new int[16];
-        private int used;
-        private int head = -1;
-        private int tail = -1;
-        private int free = -1;
-        private int version;
-
-        int next(final int q) {
-            return spans[(q << 2) + 3];
-        }
-
-        void add(final int nameStart, final int nameEnd) {
-            final int q;
-            if (free >= 0) {
-                q = free;
-                free = next(q);
-            } else {
-                if (used << 2 == spans.length) spans = Arrays.copyOf(spans, spans.length << 1);
-                q = used++;
-            }
-            final int at = q << 2;
-            spans[at] = nameStart;
-            spans[at + 1] = nameEnd;
-            spans[at + 2] = tail;
-            spans[at + 3] = -1;
-            if (tail < 0) head = q;
-            else spans[(tail << 2) + 3] = q;
-            tail = q;
-            version++;
-        }
-
-        /** Unlink in constant time; reuse slots to bound storage by peak pending siblings. */
-        void remove(final int q) {
-            final int at = q << 2;
-            final int previous = spans[at + 2];
-            final int next = spans[at + 3];
-            if (previous < 0) head = next;
-            else spans[(previous << 2) + 3] = next;
-            if (next < 0) tail = previous;
-            else spans[(next << 2) + 2] = previous;
-            spans[at + 3] = free;
-            free = q;
-            version++;
-        }
     }
 
     private boolean pendingMatches(final int q, final String one, final String[] any) {
         return matches(one, any, pending.spans[q << 2], pending.spans[(q << 2) + 1]);
     }
+
+    // -------------------------------------------------------------------------
+    // Pending spans and name matching
+    // -------------------------------------------------------------------------
 
     private boolean matches(final String one, final String[] any, final int s, final int e) {
         if (one != null) return nameEq(one, s, e);
@@ -524,5 +476,66 @@ final class XmlCursorImpl implements XmlCursor {
         }
         final byte[] w = want.getBytes(StandardCharsets.UTF_8);
         return w.length == len && Arrays.equals(w, 0, len, b, s, e);
+    }
+
+    /**
+     * One forward scan position, shared by the chain of live cursors over it.
+     */
+    static final class Ctx {
+        int pos;
+        XmlCursorImpl owner;
+    }
+
+    /**
+     * Array-backed links avoid copying all later siblings on every replay.
+     */
+    private static final class PendingSpans {
+        // Quads of (nameS, nameE, previous, next); -1 ends a chain.
+        private int[] spans = new int[16];
+        private int used;
+        private int head = -1;
+        private int tail = -1;
+        private int free = -1;
+        private int version;
+
+        int next(final int q) {
+            return spans[(q << 2) + 3];
+        }
+
+        void add(final int nameStart, final int nameEnd) {
+            final int q;
+            if (free >= 0) {
+                q = free;
+                free = next(q);
+            } else {
+                if (used << 2 == spans.length) spans = Arrays.copyOf(spans, spans.length << 1);
+                q = used++;
+            }
+            final int at = q << 2;
+            spans[at] = nameStart;
+            spans[at + 1] = nameEnd;
+            spans[at + 2] = tail;
+            spans[at + 3] = -1;
+            if (tail < 0) head = q;
+            else spans[(tail << 2) + 3] = q;
+            tail = q;
+            version++;
+        }
+
+        /**
+         * Unlink in constant time; reuse slots to bound storage by peak pending siblings.
+         */
+        void remove(final int q) {
+            final int at = q << 2;
+            final int previous = spans[at + 2];
+            final int next = spans[at + 3];
+            if (previous < 0) head = next;
+            else spans[(previous << 2) + 3] = next;
+            if (next < 0) tail = previous;
+            else spans[(next << 2) + 2] = previous;
+            spans[at + 3] = free;
+            free = q;
+            version++;
+        }
     }
 }

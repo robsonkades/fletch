@@ -80,8 +80,8 @@ public interface XmlCursor {
      *
      * @param name non-null direct child tag name
      * @return whether an unread matching child exists, even if empty
-     * @throws NullPointerException if name is null
-     * @throws XmlException if scanning fails, a resource limit is exceeded or the cursor is out of scope
+     * @throws NullPointerException          if name is null
+     * @throws XmlException                  if scanning fails, a resource limit is exceeded or the cursor is out of scope
      * @throws UnsupportedOperationException if an external implementation does not support probing
      */
     default boolean exists(final String name) {
@@ -119,7 +119,7 @@ public interface XmlCursor {
      * @param name      tag name of the direct child elements to collect
      * @param extractor extraction logic invoked once per matching child
      * @return a mutable list with one entry per match, in document order;
-     *         empty when there are none
+     * empty when there are none
      * @throws XmlException on stream errors
      */
     <T> List<T> children(String name, XmlExtractor<T> extractor);
@@ -149,7 +149,7 @@ public interface XmlCursor {
      * @param name tag name of the direct child element to read
      * @param type the class to convert the text to
      * @return the converted value, or {@code null} when the element is absent
-     *         or empty
+     * or empty
      * @throws XmlException on stream errors or for unsupported target types
      */
     <T> T value(String name, Class<T> type);
@@ -161,12 +161,12 @@ public interface XmlCursor {
      * null and any exception propagates unchanged. Navigation retains the usual
      * ordering and one-occurrence-per-read contract, even if conversion fails.
      *
-     * @param <T> result type
-     * @param name direct child tag name
+     * @param <T>       result type
+     * @param name      direct child tag name
      * @param converter non-null conversion, for example {@code UUID::fromString}
      * @return converted result, or null when absent or empty
      * @throws NullPointerException if converter is null, before navigating
-     * @throws XmlException if parsing or a resource limit fails
+     * @throws XmlException         if parsing or a resource limit fails
      */
     default <T> T valueWith(final String name, final Function<? super String, ? extends T> converter) {
         Objects.requireNonNull(converter, "converter");
@@ -185,16 +185,16 @@ public interface XmlCursor {
      * LocalDate date = cursor.valueWith("date", READ_DATE, () -> defaultDate);
      * }</pre>
      *
-     * @param <T> result type
-     * @param name direct child tag name
+     * @param <T>       result type
+     * @param name      direct child tag name
      * @param converter non-null conversion of decoded, trimmed text
-     * @param fallback non-null supplier, invoked only when no text is available
+     * @param fallback  non-null supplier, invoked only when no text is available
      * @return the selected function's result, possibly null
      * @throws NullPointerException if either function is null, before navigating
-     * @throws XmlException if parsing or a resource limit fails
+     * @throws XmlException         if parsing or a resource limit fails
      */
     default <T> T valueWith(final String name, final Function<? super String, ? extends T> converter,
-                           final Supplier<? extends T> fallback) {
+                            final Supplier<? extends T> fallback) {
         Objects.requireNonNull(converter, "converter");
         Objects.requireNonNull(fallback, "fallback");
         final String text = value(name, String.class);
@@ -215,7 +215,7 @@ public interface XmlCursor {
      * @param type  the class to convert the text to
      * @param names tag names accepted as alternatives
      * @return the converted value of the first alternative found, or
-     *         {@code null} when none is present
+     * {@code null} when none is present
      * @throws XmlException on stream errors or for unsupported target types
      */
     <T> T firstOf(Class<T> type, String... names);
@@ -225,12 +225,12 @@ public interface XmlCursor {
      * text and null rules as {@link #valueWith}. A blank first match or a null
      * conversion result does not cause a search for another alternative.
      *
-     * @param <T> result type
+     * @param <T>       result type
      * @param converter non-null application conversion
-     * @param names accepted direct child names
+     * @param names     accepted direct child names
      * @return the first match's converted result, or null when absent or empty
      * @throws NullPointerException if converter is null, before navigating
-     * @throws XmlException if parsing or a resource limit fails
+     * @throws XmlException         if parsing or a resource limit fails
      */
     default <T> T firstOfWith(final Function<? super String, ? extends T> converter, final String... names) {
         Objects.requireNonNull(converter, "converter");
@@ -248,7 +248,7 @@ public interface XmlCursor {
      * @param name the attribute name
      * @param type the class to convert the attribute text to
      * @return the converted value, or {@code null} when the attribute is
-     *         absent or empty
+     * absent or empty
      */
     <T> T attribute(String name, Class<T> type);
 
@@ -259,12 +259,12 @@ public interface XmlCursor {
      * alone is a value. Functions may return null; exceptions propagate unchanged.
      * Attributes remain readable after child navigation.
      *
-     * @param <T> result type
-     * @param name attribute name
+     * @param <T>       result type
+     * @param name      attribute name
      * @param converter non-null application conversion
      * @return converted result, or null when absent or empty
      * @throws NullPointerException if converter is null
-     * @throws XmlException if parsing or a resource limit fails
+     * @throws XmlException         if parsing or a resource limit fails
      */
     default <T> T attributeWith(final String name, final Function<? super String, ? extends T> converter) {
         Objects.requireNonNull(converter, "converter");
@@ -279,16 +279,16 @@ public interface XmlCursor {
      * runs, once; null results are allowed and exceptions propagate unchanged.
      * A converter returning null or throwing does not invoke the fallback.
      *
-     * @param <T> result type
-     * @param name attribute name
+     * @param <T>       result type
+     * @param name      attribute name
      * @param converter non-null conversion of decoded attribute text
-     * @param fallback non-null supplier used only for an absent or empty attribute
+     * @param fallback  non-null supplier used only for an absent or empty attribute
      * @return the selected function's result, possibly null
      * @throws NullPointerException if either function is null, before reading
-     * @throws XmlException if parsing or a resource limit fails
+     * @throws XmlException         if parsing or a resource limit fails
      */
     default <T> T attributeWith(final String name, final Function<? super String, ? extends T> converter,
-                               final Supplier<? extends T> fallback) {
+                                final Supplier<? extends T> fallback) {
         Objects.requireNonNull(converter, "converter");
         Objects.requireNonNull(fallback, "fallback");
         final String text = attribute(name, String.class);
@@ -309,7 +309,7 @@ public interface XmlCursor {
      * Namespace declarations inherited from ancestors are outside the fragment.
      *
      * @return an independent XML String, or null on an exhausted document cursor
-     * @throws XmlException on a scanning error or if the fragment exceeds {@link XmlLimits#maxFragmentBytes()}
+     * @throws XmlException                  on a scanning error or if the fragment exceeds {@link XmlLimits#maxFragmentBytes()}
      * @throws UnsupportedOperationException if an external cursor lacks access to the source XML
      */
     default String elementXml() {

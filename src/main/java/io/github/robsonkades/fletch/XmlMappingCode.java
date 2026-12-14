@@ -40,61 +40,20 @@ public abstract class XmlMappingCode {
 
     /**
      * Initializes the generated program with its expected layout fingerprint.
+     *
      * @param fingerprint SHA-256 layout fingerprint produced by the matching generator
      */
     protected XmlMappingCode(final String fingerprint) {
         this.fingerprint = Objects.requireNonNull(fingerprint, "fingerprint");
     }
 
-    /**
-     * Attaches this program to an independently built mapping with the same layout.
-     *
-     * <p>The result has a fresh engine pool and retains the definition's callbacks
-     * and immutable tables. The supplied mapping is unchanged. This setup operation
-     * hashes the layout once; no layout hashing or source compilation occurs per document.
-     * Callback captures are deliberately not part of the fingerprint: they retain
-     * the semantics and thread-safety requirements of the supplied definition.
-     *
-     * @param <T> mapping result type
-     * @param definition mapping built using the original DSL
-     * @return an immutable mapping using this generated lookup program
-     * @throws NullPointerException if definition is null
-     * @throws IllegalArgumentException if the layout differs; regenerate the sources
-     */
-    public final <T> XmlMapping<T> bind(final XmlMapping<T> definition) {
-        Objects.requireNonNull(definition, "definition");
-        if (!fingerprint.equals(fingerprint(definition))) {
-            throw new IllegalArgumentException("Generated mapping layout differs; regenerate the code");
-        }
-        return new XmlMapping<>(definition, this);
-    }
-
-    /**
-     * Finds an element transition, comparing the complete name on a hash hit.
-     * @param state current mapping state
-     * @param hash name hash computed by the scanner
-     * @param input scanner buffer; must not be mutated or retained
-     * @param offset name offset
-     * @param length name length in bytes
-     * @return destination state, or -1 when the name is not selected
-     */
-    protected abstract int transition(int state, long hash, byte[] input, int offset, int length);
-
-    /**
-     * Finds an attribute binding, comparing the complete name on a hash hit.
-     * @param state mapping state of the owning element
-     * @param hash name hash computed by the scanner
-     * @param input scanner buffer; must not be mutated or retained
-     * @param offset name offset
-     * @param length name length in bytes
-     * @return binding ID, or -1 when the attribute is not selected
-     */
-    protected abstract int attribute(int state, long hash, byte[] input, int offset, int length);
-
     static String fingerprint(final XmlMapping<?> mapping) {
         final MessageDigest digest;
-        try { digest = MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException failure) { throw new AssertionError(failure); }
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException failure) {
+            throw new AssertionError(failure);
+        }
         digest.update("fletch-lookup-v1".getBytes(StandardCharsets.US_ASCII));
         ints(digest, mapping.transBase);
         ints(digest, mapping.transCount);
@@ -138,4 +97,51 @@ public abstract class XmlMappingCode {
         digest.update((byte) (value >>> 8));
         digest.update((byte) value);
     }
+
+    /**
+     * Attaches this program to an independently built mapping with the same layout.
+     *
+     * <p>The result has a fresh engine pool and retains the definition's callbacks
+     * and immutable tables. The supplied mapping is unchanged. This setup operation
+     * hashes the layout once; no layout hashing or source compilation occurs per document.
+     * Callback captures are deliberately not part of the fingerprint: they retain
+     * the semantics and thread-safety requirements of the supplied definition.
+     *
+     * @param <T>        mapping result type
+     * @param definition mapping built using the original DSL
+     * @return an immutable mapping using this generated lookup program
+     * @throws NullPointerException     if definition is null
+     * @throws IllegalArgumentException if the layout differs; regenerate the sources
+     */
+    public final <T> XmlMapping<T> bind(final XmlMapping<T> definition) {
+        Objects.requireNonNull(definition, "definition");
+        if (!fingerprint.equals(fingerprint(definition))) {
+            throw new IllegalArgumentException("Generated mapping layout differs; regenerate the code");
+        }
+        return new XmlMapping<>(definition, this);
+    }
+
+    /**
+     * Finds an element transition, comparing the complete name on a hash hit.
+     *
+     * @param state  current mapping state
+     * @param hash   name hash computed by the scanner
+     * @param input  scanner buffer; must not be mutated or retained
+     * @param offset name offset
+     * @param length name length in bytes
+     * @return destination state, or -1 when the name is not selected
+     */
+    protected abstract int transition(int state, long hash, byte[] input, int offset, int length);
+
+    /**
+     * Finds an attribute binding, comparing the complete name on a hash hit.
+     *
+     * @param state  mapping state of the owning element
+     * @param hash   name hash computed by the scanner
+     * @param input  scanner buffer; must not be mutated or retained
+     * @param offset name offset
+     * @param length name length in bytes
+     * @return binding ID, or -1 when the attribute is not selected
+     */
+    protected abstract int attribute(int state, long hash, byte[] input, int offset, int length);
 }

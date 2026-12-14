@@ -68,12 +68,12 @@ public interface XmlValue {
      * .text("/order/date", (draft, value) -> draft.date = value.as(LocalDate.class))
      * }</pre>
      *
-     * @param <T> target type
+     * @param <T>  target type
      * @param type non-null target class
      * @return the converted value
-     * @throws NullPointerException if type is null
-     * @throws XmlException if the target type is unsupported or a boolean is invalid
-     * @throws IllegalArgumentException if a number, UUID, character or enum is invalid
+     * @throws NullPointerException                    if type is null
+     * @throws XmlException                            if the target type is unsupported or a boolean is invalid
+     * @throws IllegalArgumentException                if a number, UUID, character or enum is invalid
      * @throws java.time.format.DateTimeParseException if a temporal value is invalid
      */
     default <T> T as(final Class<T> type) {
@@ -89,7 +89,7 @@ public interface XmlValue {
      * Reused functions must be safe for concurrent calls if the mapping is shared.
      * The String may be retained; the {@code XmlValue} itself may not.
      *
-     * @param <T> result type
+     * @param <T>       result type
      * @param converter non-null application conversion, for example {@code URI::create}
      * @return the converter's result, possibly null
      * @throws NullPointerException if converter is null
@@ -170,7 +170,7 @@ public interface XmlValue {
      *
      * @return the parsed instant
      * @throws java.time.format.DateTimeParseException if the text is not a
-     *         valid instant
+     *                                                 valid instant
      */
     Instant asInstant();
 
