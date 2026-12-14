@@ -742,6 +742,10 @@ For application logs, record the operation and failure category. JDK conversion
 exceptions and application callbacks can include XML field contents in their
 messages or causes.
 
+The [XML security regression guide](XML-SECURITY.md) describes the offline
+fixtures, configuration, parser comparisons and reusable JUnit contracts.
+Run the focused suite with `mvn -Dtest=XmlSecurityTestSuite test`.
+
 ### Namespaces and selected XML
 
 Extraction matches literal raw names, without resolving namespace URIs. An unprefixed
