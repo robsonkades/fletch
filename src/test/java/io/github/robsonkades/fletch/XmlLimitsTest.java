@@ -12,11 +12,6 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
-
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -28,7 +23,18 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class XmlLimitsTest {
     private static final String DOCUMENT = "<r><v>ok</v></r>";
@@ -39,7 +45,9 @@ class XmlLimitsTest {
     private static XmlMapping<String> mapping(final boolean strict) {
         final var builder = Xml.mapping(() -> new String[1])
                 .text("/r/v", (d, v) -> d[0] = v.asString());
-        if (strict) builder.strictSkip();
+        if (strict) {
+            builder.strictSkip();
+        }
         return builder.build(d -> d[0]);
     }
 
@@ -69,15 +77,19 @@ class XmlLimitsTest {
         }
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void inputAtOrBelowTheByteLimitIsAccepted(final Input input) {
         assertEquals("ok", input.extract(DOCUMENT, XmlLimits.builder().maxInputBytes(16).build()));
         assertEquals("ok", input.extract(DOCUMENT, XmlLimits.builder().maxInputBytes(17).build()));
-        assertThrows(XmlException.class,
-                () -> input.extract(DOCUMENT, XmlLimits.builder().maxInputBytes(15).build()));
+        assertThrows(
+                XmlException.class,
+                () -> input.extract(DOCUMENT, XmlLimits.builder().maxInputBytes(15).build())
+        );
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void textLimitsCountRawUtf8BeforeDecodingAndTrimming(final Input input) {
         final XmlLimits limits = XmlLimits.builder().maxTextBytes(6).build();
         assertEquals("&", input.extract("<r><v>&amp;</v></r>", limits)); // 5 bytes
@@ -87,16 +99,20 @@ class XmlLimitsTest {
         assertThrows(XmlException.class, () -> input.extract("<r><v>é😀x</v></r>", limits));
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void textLimitAccumulatesAcrossCdataAndNestedElements(final Input input) {
         final XmlLimits limits = XmlLimits.builder().maxTextBytes(4).build();
         assertEquals("abc", input.extract("<r><v>a<![CDATA[b]]><x>c</x></v></r>", limits));
         assertEquals("abcd", input.extract("<r><v>a<![CDATA[bc]]><x>d</x></v></r>", limits));
-        assertThrows(XmlException.class,
-                () -> input.extract("<r><v>a<![CDATA[bc]]><x>de</x></v></r>", limits));
+        assertThrows(
+                XmlException.class,
+                () -> input.extract("<r><v>a<![CDATA[bc]]><x>de</x></v></r>", limits)
+        );
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void ignoredAttributesObeyContentAndCountLimits(final Input input) {
         final XmlLimits limits = XmlLimits.builder().maxAttributesPerElement(2).maxTextBytes(3).build();
         assertEquals("ok", input.extract("<r a='xx'><v>ok</v></r>", limits));
@@ -106,17 +122,26 @@ class XmlLimitsTest {
         assertThrows(XmlException.class, () -> input.extract("<r><x><y a='xxxx'/></x><v>ok</v></r>", limits));
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void zeroLimitsPermitOnlyEmptyContentAndNoAttributes(final Input input) {
         assertNull(input.extract("<r><v/></r>", XmlLimits.builder().maxTextBytes(0).build()));
         assertNull(input.extract("<r a=''><v></v></r>", XmlLimits.builder().maxTextBytes(0).build()));
-        assertThrows(XmlException.class, () -> input.extract("<r><v> </v></r>", XmlLimits.builder().maxTextBytes(0).build()));
+        assertThrows(
+                XmlException.class,
+                () -> input.extract("<r><v> </v></r>", XmlLimits.builder().maxTextBytes(0).build())
+        );
         assertEquals("ok", input.extract(DOCUMENT, XmlLimits.builder().maxAttributesPerElement(0).build()));
-        assertThrows(XmlException.class, () -> input.extract("<r a=''><v>ok</v></r>",
-                XmlLimits.builder().maxAttributesPerElement(0).build()));
+        assertThrows(
+                XmlException.class, () -> input.extract(
+                        "<r a=''><v>ok</v></r>",
+                        XmlLimits.builder().maxAttributesPerElement(0).build()
+                )
+        );
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void depthIncludesSkippedEmptyAndMixedContentElements(final Input input) {
         final XmlLimits limits = XmlLimits.builder().maxDepth(3).build();
         assertEquals("ok", input.extract(DOCUMENT, limits));
@@ -126,7 +151,8 @@ class XmlLimitsTest {
         assertThrows(XmlException.class, () -> input.extract("<r><v><x><y/>ok</x></v></r>", limits));
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void elementBudgetIncludesSkippedAndMixedContentStartTags(final Input input) {
         final XmlLimits limits = XmlLimits.builder().maxElements(4).build();
         assertEquals("ok", input.extract("<r><x/><v>ok</v></r>", limits));
@@ -136,7 +162,8 @@ class XmlLimitsTest {
         assertThrows(XmlException.class, () -> input.extract("<r><v><x/><y/><z/>ok</v></r>", limits));
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void nameLimitsCountUtf8ForSkippedElementsAndAttributes(final Input input) {
         final XmlLimits limits = XmlLimits.builder().maxNameBytes(3).build();
         assertEquals("ok", input.extract("<r><é/><v>ok</v></r>", limits));
@@ -146,7 +173,8 @@ class XmlLimitsTest {
         assertThrows(XmlException.class, () -> input.extract("<r><x></long><v>ok</v></r>", limits));
     }
 
-    @ParameterizedTest @ValueSource(ints = {470, 471, 472, 473, 500, 501, 502, 511, 65512})
+    @ParameterizedTest
+    @ValueSource(ints = {470, 471, 472, 473, 500, 501, 502, 511, 65512})
     void resourceCountersAndUtf8ValuesSurviveActualWindowRefills(final int padding) {
         final String xml = "<r>" + " ".repeat(padding)
                 + "<unknown a='&amp;'><a/></unknown><v><![CDATA[é]]>😀</v></r>";
@@ -154,10 +182,14 @@ class XmlLimitsTest {
                 .maxDepth(3).maxElements(4).maxNameBytes(7).maxAttributesPerElement(1).maxTextBytes(6).build();
         for (Input input : List.of(Input.MAPPING_DRIP, Input.STRICT_DRIP)) {
             assertEquals("é😀", input.extract(xml, exact), input.name());
-            assertThrows(XmlException.class,
-                    () -> input.extract(xml, XmlLimits.builder().maxElements(3).build()), input.name());
-            assertThrows(XmlException.class,
-                    () -> input.extract(xml, XmlLimits.builder().maxDepth(2).build()), input.name());
+            assertThrows(
+                    XmlException.class,
+                    () -> input.extract(xml, XmlLimits.builder().maxElements(3).build()), input.name()
+            );
+            assertThrows(
+                    XmlException.class,
+                    () -> input.extract(xml, XmlLimits.builder().maxDepth(2).build()), input.name()
+            );
         }
     }
 
@@ -166,11 +198,14 @@ class XmlLimitsTest {
         final String name = "x".repeat(513);
         final String xml = "<r><" + name + "></" + name + "><v>ok</v></r>";
         assertEquals("ok", Input.STRICT_DRIP.extract(xml, XmlLimits.builder().maxNameBytes(513).build()));
-        assertThrows(XmlException.class,
-                () -> Input.STRICT_DRIP.extract(xml, XmlLimits.builder().maxNameBytes(512).build()));
+        assertThrows(
+                XmlException.class,
+                () -> Input.STRICT_DRIP.extract(xml, XmlLimits.builder().maxNameBytes(512).build())
+        );
     }
 
-    @ParameterizedTest @EnumSource(Input.class)
+    @ParameterizedTest
+    @EnumSource(Input.class)
     void limitsAndCountersAreResetAfterFailedAndSuccessfulExtractions(final Input input) {
         assertThrows(XmlException.class, () -> input.extract(DOCUMENT, XmlLimits.builder().maxElements(1).build()));
         assertEquals("ok", input.extract(DOCUMENT, XmlLimits.defaults()));
@@ -182,49 +217,82 @@ class XmlLimitsTest {
     @Test
     void cursorReplayCountsEachDocumentElementOnlyOnce() {
         final String xml = "<r><a><x>one</x><y/></a><b>two</b><c>three</c></r>";
-        final XmlExtractor<List<String>> outOfOrder = d -> d.child("r", r -> {
-            final String b = r.value("b", String.class);
-            final String a = r.child("a", n -> n.value("x", String.class));
-            final String c = r.value("c", String.class);
-            return List.of(a, b, c);
-        });
+        final XmlExtractor<List<String>> outOfOrder = d -> d.child(
+                "r", r -> {
+                    final String b = r.value("b", String.class);
+                    final String a = r.child("a", n -> n.value("x", String.class));
+                    final String c = r.value("c", String.class);
+                    return List.of(a, b, c);
+                }
+        );
         final XmlLimits six = XmlLimits.builder().maxElements(6).maxDepth(3).build();
         assertEquals(List.of("one", "two", "three"), Xml.extract(xml, six, outOfOrder));
-        assertThrows(XmlException.class, () -> Xml.extract(xml,
-                XmlLimits.builder().maxElements(5).build(), outOfOrder));
-        final XmlExtractor<List<String>> replayValues = d -> d.child("r", r -> {
-            final String c = r.value("c", String.class);
-            return List.of(r.value("a", String.class), r.value("b", String.class), c);
-        });
+        assertThrows(
+                XmlException.class, () -> Xml.extract(
+                        xml,
+                        XmlLimits.builder().maxElements(5).build(), outOfOrder
+                )
+        );
+        final XmlExtractor<List<String>> replayValues = d -> d.child(
+                "r", r -> {
+                    final String c = r.value("c", String.class);
+                    return List.of(r.value("a", String.class), r.value("b", String.class), c);
+                }
+        );
         assertEquals(List.of("one", "two", "three"), Xml.extract(xml, six, replayValues));
     }
 
     @Test
     void unreadChildrenAreLimitedWhileTheCursorDrainsTheirParent() {
         final XmlExtractor<Integer> rootOnly = d -> d.child("r", r -> 7);
-        assertThrows(XmlException.class, () -> Xml.extract("<r><a><b/></a></r>",
-                XmlLimits.builder().maxDepth(2).build(), rootOnly));
-        assertThrows(XmlException.class, () -> Xml.extract("<r><a/><b/></r>",
-                XmlLimits.builder().maxElements(2).build(), rootOnly));
+        assertThrows(
+                XmlException.class, () -> Xml.extract(
+                        "<r><a><b/></a></r>",
+                        XmlLimits.builder().maxDepth(2).build(), rootOnly
+                )
+        );
+        assertThrows(
+                XmlException.class, () -> Xml.extract(
+                        "<r><a/><b/></r>",
+                        XmlLimits.builder().maxElements(2).build(), rootOnly
+                )
+        );
     }
 
     @Test
     void limitsRejectElementsBeforeTheirDraftSupplierRuns() {
         final XmlMapping<Void> grouped = Xml.mapping(Object::new)
-                .group("/r/item", () -> { fail("over-budget element must not allocate a group draft"); return new Object(); },
-                        (r, item) -> {}).endGroup().build(d -> null);
-        assertThrows(XmlException.class, () -> Xml.extract("<r><item/></r>",
-                XmlLimits.builder().maxElements(1).build(), grouped));
-        assertThrows(XmlException.class, () -> Xml.extract("<r><item/></r>",
-                XmlLimits.builder().maxDepth(1).build(), grouped));
+                .group(
+                        "/r/item", () -> {
+                            fail("over-budget element must not allocate a group draft");
+                            return new Object();
+                        },
+                        (r, item) -> {}
+                ).endGroup().build(d -> null);
+        assertThrows(
+                XmlException.class, () -> Xml.extract(
+                        "<r><item/></r>",
+                        XmlLimits.builder().maxElements(1).build(), grouped
+                )
+        );
+        assertThrows(
+                XmlException.class, () -> Xml.extract(
+                        "<r><item/></r>",
+                        XmlLimits.builder().maxDepth(1).build(), grouped
+                )
+        );
     }
 
     @Test
     void oversizedValuesDoNotReachBindings() {
         final XmlMapping<Void> plan = Xml.mapping(Object::new)
                 .text("/r/v", (d, v) -> fail("over-budget text must not reach binding")).build(d -> null);
-        assertThrows(XmlException.class, () -> Xml.extract(DOCUMENT,
-                XmlLimits.builder().maxTextBytes(1).build(), plan));
+        assertThrows(
+                XmlException.class, () -> Xml.extract(
+                        DOCUMENT,
+                        XmlLimits.builder().maxTextBytes(1).build(), plan
+                )
+        );
     }
 
     @Test
@@ -253,15 +321,31 @@ class XmlLimitsTest {
     @Test
     void reentrantCursorExtractionsKeepTheOuterLimitAndCounters() {
         final XmlLimits two = XmlLimits.builder().maxElements(2).build();
-        assertEquals("ok", Xml.extract(DOCUMENT, two, d -> d.child("r", r -> {
-            assertThrows(XmlException.class, () -> Xml.extract(DOCUMENT,
-                    XmlLimits.builder().maxElements(1).build(), VALUE));
-            return r.value("v", String.class);
-        })));
-        assertThrows(XmlException.class, () -> Xml.extract("<r><v>ok</v><extra/></r>", two, d -> d.child("r", r -> {
-            assertEquals("ok", Xml.extract(DOCUMENT, VALUE));
-            return r.value("v", String.class);
-        })));
+        assertEquals(
+                "ok", Xml.extract(
+                        DOCUMENT, two, d -> d.child(
+                                "r", r -> {
+                                    assertThrows(
+                                            XmlException.class, () -> Xml.extract(
+                                                    DOCUMENT,
+                                                    XmlLimits.builder().maxElements(1).build(), VALUE
+                                            )
+                                    );
+                                    return r.value("v", String.class);
+                                }
+                        )
+                )
+        );
+        assertThrows(
+                XmlException.class, () -> Xml.extract(
+                        "<r><v>ok</v><extra/></r>", two, d -> d.child(
+                                "r", r -> {
+                                    assertEquals("ok", Xml.extract(DOCUMENT, VALUE));
+                                    return r.value("v", String.class);
+                                }
+                        )
+                )
+        );
     }
 
     @Test
@@ -269,8 +353,15 @@ class XmlLimitsTest {
         final IOException failure = new IOException("lookahead failed");
         final InputStream input = new ByteArrayInputStream(new byte[]{'<', 'r', '/', '>'});
         final InputStream checked = new InputStream() {
-            @Override public int read(byte[] b, int off, int len) throws IOException { return input.read(b, off, len); }
-            @Override public int read() throws IOException { throw failure; }
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                return input.read(b, off, len);
+            }
+
+            @Override
+            public int read() throws IOException {
+                throw failure;
+            }
         };
         final XmlCursorEngine engine = new XmlCursorEngine();
         engine.limits = XmlLimits.builder().maxInputBytes(4).build();
@@ -280,7 +371,8 @@ class XmlLimitsTest {
         assertEquals("ok", engine.extract(DOCUMENT, VALUE));
     }
 
-    @ParameterizedTest @ValueSource(strings = {"ISO-8859-1", "UTF-16", "UTF-16BE", "UTF-16LE"})
+    @ParameterizedTest
+    @ValueSource(strings = {"ISO-8859-1", "UTF-16", "UTF-16BE", "UTF-16LE"})
     void legacyInputLimitsCountOriginalBytesBeforeTranscoding(final String encoding) {
         final String xml = "<?xml version='1.0' encoding='" + encoding + "'?><r><v>é</v></r>";
         final byte[] bytes = xml.getBytes(Charset.forName(encoding));
@@ -294,26 +386,44 @@ class XmlLimitsTest {
         assertThrows(XmlException.class, () -> Xml.extract(new CountingStream(bytes, 1), shortLimit, VALUE));
     }
 
-    @ParameterizedTest @ValueSource(strings = {"é", "世", "😀"})
+    @ParameterizedTest
+    @ValueSource(strings = {"é", "世", "😀"})
     void stringInputBudgetMatchesTheJdkUtf8Encoding(final String text) {
         final String xml = "<r><v>" + text + "</v></r>";
         final byte[] encoded = xml.getBytes(StandardCharsets.UTF_8);
         final XmlLimits exact = XmlLimits.builder().maxInputBytes(encoded.length).build();
         assertEquals(Xml.extract(encoded, MAPPING), Xml.extract(xml, exact, MAPPING));
-        assertThrows(XmlException.class, () -> Xml.extract(xml,
-                XmlLimits.builder().maxInputBytes(encoded.length - 1).build(), MAPPING));
+        assertThrows(
+                XmlException.class, () -> Xml.extract(
+                        xml,
+                        XmlLimits.builder().maxInputBytes(encoded.length - 1).build(), MAPPING
+                )
+        );
     }
 
-    @ParameterizedTest @ValueSource(strings = {"\uD800", "\uDC00"})
+    @ParameterizedTest
+    @ValueSource(strings = {"\uD800", "\uDC00"})
     void stringExtractionRejectsUnpairedSurrogatesBeforeBinding(final String surrogate) {
         final String xml = DOCUMENT + "<!--" + surrogate + "-->";
-        assertEquals(XmlException.Reason.INVALID_XML, assertThrows(XmlException.class,
-                () -> Xml.extract(xml, root -> fail("cursor callback ran"))).reason());
-        assertEquals(XmlException.Reason.INVALID_XML, assertThrows(XmlException.class,
-                () -> Xml.extract(xml, XmlLimits.untrustedInput(), MAPPING)).reason());
+        assertEquals(
+                XmlException.Reason.INVALID_XML, assertThrows(
+                        XmlException.class,
+                        () -> Xml.extract(xml, root -> fail("cursor callback ran"))
+                ).reason()
+        );
+        assertEquals(
+                XmlException.Reason.INVALID_XML, assertThrows(
+                        XmlException.class,
+                        () -> Xml.extract(xml, XmlLimits.untrustedInput(), MAPPING)
+                ).reason()
+        );
         try (var session = MAPPING.openSession()) {
-            assertEquals(XmlException.Reason.INVALID_XML, assertThrows(XmlException.class,
-                    () -> session.extract(xml)).reason());
+            assertEquals(
+                    XmlException.Reason.INVALID_XML, assertThrows(
+                            XmlException.class,
+                            () -> session.extract(xml)
+                    ).reason()
+            );
             assertEquals("ok", session.extract(DOCUMENT));
         }
     }
@@ -370,12 +480,18 @@ class XmlLimitsTest {
         try {
             final List<Future<?>> jobs = Stream.<Future<?>>generate(() -> workers.submit(() -> {
                 for (int i = 0; i < 50; i++) {
-                    assertThrows(XmlException.class, () -> Xml.extract(DOCUMENT,
-                            XmlLimits.builder().maxElements(1).build(), MAPPING));
+                    assertThrows(
+                            XmlException.class, () -> Xml.extract(
+                                    DOCUMENT,
+                                    XmlLimits.builder().maxElements(1).build(), MAPPING
+                            )
+                    );
                     assertEquals("ok", Xml.extract(DOCUMENT, XmlLimits.builder().maxElements(2).build(), MAPPING));
                 }
             })).limit(8).toList();
-            for (Future<?> job : jobs) job.get(10, TimeUnit.SECONDS);
+            for (Future<?> job : jobs) {
+                job.get(10, TimeUnit.SECONDS);
+            }
         } finally {
             workers.shutdownNow();
             assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));
@@ -404,11 +520,24 @@ class XmlLimitsTest {
         private final int chunk;
         boolean closed;
 
-        CountingStream(final byte[] bytes, final int chunk) { super(bytes); this.chunk = chunk; }
-        @Override public synchronized int read(final byte[] b, final int off, final int len) {
+        CountingStream(final byte[] bytes, final int chunk) {
+            super(bytes);
+            this.chunk = chunk;
+        }
+
+        @Override
+        public synchronized int read(final byte[] b, final int off, final int len) {
             return super.read(b, off, Math.min(chunk, len));
         }
-        int consumed() { return pos; }
-        @Override public void close() throws IOException { closed = true; super.close(); }
+
+        int consumed() {
+            return pos;
+        }
+
+        @Override
+        public void close() throws IOException {
+            closed = true;
+            super.close();
+        }
     }
 }

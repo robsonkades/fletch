@@ -12,15 +12,27 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.openjdk.jmh.annotations.*;
-
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
-/** Validation of unselected attributes, with rotating prebuilt documents. */
+import org.openjdk.jmh.annotations.Benchmark;
+import org.openjdk.jmh.annotations.BenchmarkMode;
+import org.openjdk.jmh.annotations.Fork;
+import org.openjdk.jmh.annotations.Measurement;
+import org.openjdk.jmh.annotations.Mode;
+import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
+import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.Warmup;
+
+/**
+ * Validation of unselected attributes, with rotating prebuilt documents.
+ */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
@@ -43,7 +55,9 @@ public class AttributeValidationBenchmark {
         mapping = Xml.mapping(() -> new int[1]).text("/r/v", (d, v) -> d[0] = v.asInt()).build(d -> d);
         documents = new byte[16][];
         final var order = new ArrayList<Integer>();
-        for (int i = 0; i < attributes; i++) order.add(i);
+        for (int i = 0; i < attributes; i++) {
+            order.add(i);
+        }
         final Random random = new Random(20260917);
         for (int doc = 0; doc < documents.length; doc++) {
             Collections.shuffle(order, random);
@@ -55,7 +69,9 @@ public class AttributeValidationBenchmark {
             xml.append("><v>").append(doc + 1).append("</v></r>");
             documents[doc] = xml.toString().getBytes(StandardCharsets.UTF_8);
             final int[] result = Xml.extract(documents[doc], mapping);
-            if (result.length != 1 || result[0] != doc + 1) throw new IllegalStateException("Fixture differs");
+            if (result.length != 1 || result[0] != doc + 1) {
+                throw new IllegalStateException("Fixture differs");
+            }
         }
     }
 

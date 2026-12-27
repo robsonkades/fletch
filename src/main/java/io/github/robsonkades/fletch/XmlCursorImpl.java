@@ -26,13 +26,10 @@ import java.util.Objects;
  * scanning engine ({@link XmlCursorEngine}).
  *
  * <h2>Order tolerance by span capture</h2>
- * <p>The document is fully buffered, so a sibling scanned past on the way to
- * a later request does not need to be materialised: it is crossed at skip
- * speed (tag balance only) and remembered as four {@code int}s — name span
- * and links in document order — in the scope's {@link #pending} buffer. A later request
- * for it is served by <em>re-scanning</em> those bytes through a replay
- * cursor. Reads that follow document order record nothing and never re-scan;
- * that is the flat, allocation-free fast path.
+ * <p>The document or selected fragment stays available during extraction.
+ * Skipped siblings are remembered as four {@code int}s for the name span and
+ * links in document order. Larger sets get a lazy name index. A later request
+ * replays the matching bytes. In-order reads need no pending storage.
  *
  * <h2>Scope model</h2>
  * <p>A cursor reads the content of one element (its <em>scope</em>). Live
@@ -66,7 +63,7 @@ final class XmlCursorImpl implements XmlCursor {
      */
     private PendingSpans pending;
     /**
-     * Logical exhaustion: misses and {@link #skip} stop serving requests.
+     * Stops the live search. A miss can leave pending siblings available for replay.
      */
     private boolean closed;
     /**
@@ -81,6 +78,9 @@ final class XmlCursorImpl implements XmlCursor {
 
     /**
      * Root cursor, positioned before the document element.
+     *
+     * @param eng scanner holding a stable document or captured element
+     * @param ctx live scan position for this extraction
      */
     XmlCursorImpl(final XmlCursorEngine eng, final Ctx ctx) {
         this.eng = eng;
@@ -95,8 +95,10 @@ final class XmlCursorImpl implements XmlCursor {
     /**
      * Element cursor, positioned just after the element's start tag.
      */
-    private XmlCursorImpl(final XmlCursorEngine eng, final Ctx ctx, final int nameS, final int nameE,
-                          final int attrS, final int attrE, final boolean selfClosed, final int depth) {
+    private XmlCursorImpl(
+            final XmlCursorEngine eng, final Ctx ctx, final int nameS, final int nameE,
+            final int attrS, final int attrE, final boolean selfClosed, final int depth
+    ) {
         this.eng = eng;
         this.ctx = ctx;
         this.depth = depth;
@@ -117,7 +119,9 @@ final class XmlCursorImpl implements XmlCursor {
             throw new XmlException("Cursor used out of scope: a nested extraction is still active");
         }
         final int q = locate(name, null);
-        if (q == MISS) return false;
+        if (q == MISS) {
+            return false;
+        }
         if (q == LIVE) {
             // Revisit only the matched start tag on the next operation. Siblings
             // crossed by locate remain pending; the matched subtree stays live,
@@ -125,7 +129,9 @@ final class XmlCursorImpl implements XmlCursor {
             ctx.pos = eng.hitS - 1;
             // A root match has just set this flag. Reading that same start tag
             // again must not be mistaken for a second document element.
-            if (nameS < 0) rootElementSeen = false;
+            if (nameS < 0) {
+                rootElementSeen = false;
+            }
         }
         return true;
     }
@@ -139,11 +145,27 @@ final class XmlCursorImpl implements XmlCursor {
         return extractChild(locate(name, null), extractor);
     }
 
+    /**
+     * Selects the remaining root regardless of its name, including one saved
+     * during an earlier unsuccessful lookup.
+     *
+     * @param <T>       extractor result type
+     * @param extractor callback starting on the root
+     * @return the callback result, or {@code null} if the root was already consumed
+     */
+    <T> T documentElement(final XmlExtractor<T> extractor) {
+        return extractChild(locate(null, DOCUMENT_ELEMENT), extractor);
+    }
+
     private <T> T extractChild(final int q, final XmlExtractor<T> extractor) {
-        if (q == MISS) return null;
+        if (q == MISS) {
+            return null;
+        }
         if (q == LIVE) {
-            final XmlCursorImpl child = new XmlCursorImpl(eng, ctx,
-                    eng.hitS, eng.hitE, eng.hitE, eng.hitGt, eng.hitSelfClose, depth + 1);
+            final XmlCursorImpl child = new XmlCursorImpl(
+                    eng, ctx,
+                    eng.hitS, eng.hitE, eng.hitE, eng.hitGt, eng.hitSelfClose, depth + 1
+            );
             ctx.owner = child;
             final T result = extractor.extract(child);
             drain(child);
@@ -171,9 +193,13 @@ final class XmlCursorImpl implements XmlCursor {
         }
         while (true) {
             final int q = liveLocate(name, null);
-            if (q == MISS) break;
-            final XmlCursorImpl child = new XmlCursorImpl(eng, ctx,
-                    eng.hitS, eng.hitE, eng.hitE, eng.hitGt, eng.hitSelfClose, depth + 1);
+            if (q == MISS) {
+                break;
+            }
+            final XmlCursorImpl child = new XmlCursorImpl(
+                    eng, ctx,
+                    eng.hitS, eng.hitE, eng.hitE, eng.hitGt, eng.hitSelfClose, depth + 1
+            );
             ctx.owner = child;
             results.add(extractor.extract(child));
             drain(child);
@@ -193,35 +219,59 @@ final class XmlCursorImpl implements XmlCursor {
 
     @Override
     public <T> T attribute(final String name, final Class<T> type) {
-        if (nameS < 0) return null;
+        if (nameS < 0) {
+            return null;
+        }
         final byte[] b = eng.b;
         int j = attrS;
         while (true) {
-            while (j < attrE && (b[j] & 0xFF) <= ' ') j++;
-            if (j >= attrE || b[j] == '/') return null;
+            while (j < attrE && (b[j] & 0xFF) <= ' ') {
+                j++;
+            }
+            if (j >= attrE || b[j] == '/') {
+                return null;
+            }
             final int as = j;
             while (j < attrE) {
                 final int c = b[j] & 0xFF;
-                if (c == '=' || c <= ' ') break;
+                if (c == '=' || c <= ' ') {
+                    break;
+                }
                 j++;
             }
             final int ae = j;
-            if (ae == as) throw eng.fail("Malformed attribute", as);
-            while (j < attrE && (b[j] & 0xFF) <= ' ') j++;
-            if (j >= attrE || b[j] != '=') throw eng.fail("Malformed attribute", as);
+            if (ae == as) {
+                throw eng.fail("Malformed attribute", as);
+            }
+            while (j < attrE && (b[j] & 0xFF) <= ' ') {
+                j++;
+            }
+            if (j >= attrE || b[j] != '=') {
+                throw eng.fail("Malformed attribute", as);
+            }
             j++;
-            while (j < attrE && (b[j] & 0xFF) <= ' ') j++;
-            if (j >= attrE) throw eng.fail("Malformed attribute", as);
+            while (j < attrE && (b[j] & 0xFF) <= ' ') {
+                j++;
+            }
+            if (j >= attrE) {
+                throw eng.fail("Malformed attribute", as);
+            }
             final int q = b[j] & 0xFF;
-            if (q != '"' && q != '\'') throw eng.fail("Unquoted attribute value", j);
+            if (q != '"' && q != '\'') {
+                throw eng.fail("Unquoted attribute value", j);
+            }
             final int vs = ++j;
             final int ve = Swar.memchr(b, j, attrE, q);
-            if (ve < 0) throw eng.fail("Unterminated attribute value", vs);
+            if (ve < 0) {
+                throw eng.fail("Unterminated attribute value", vs);
+            }
             j = ve + 1;
             if (nameEq(name, as, ae)) {
                 eng.checkTextSize(ve - vs, vs);
                 eng.validateXmlBytes(vs, ve, false);
-                if (vs >= ve) return null;
+                if (vs >= ve) {
+                    return null;
+                }
                 if (eng.attrDirty(vs, ve)) {
                     eng.cookAttrValue(vs, ve);
                     return TypeConverter.convert(eng.cook, 0, eng.cookLen, type);
@@ -233,7 +283,9 @@ final class XmlCursorImpl implements XmlCursor {
 
     @Override
     public String name() {
-        if (nameS < 0) return null;
+        if (nameS < 0) {
+            return null;
+        }
         if (tag == null) {
             tag = new String(eng.b, nameS, nameE - nameS, StandardCharsets.UTF_8);
         }
@@ -242,8 +294,12 @@ final class XmlCursorImpl implements XmlCursor {
 
     @Override
     public String elementXml() {
-        if (ctx.owner != this) throw new XmlException("Cursor used out of scope");
-        if (nameS < 0) return extractChild(locate(null, DOCUMENT_ELEMENT), Xml.elementXml());
+        if (ctx.owner != this) {
+            throw new XmlException("Cursor used out of scope");
+        }
+        if (nameS < 0) {
+            return documentElement(Xml.elementXml());
+        }
         final int end = eng.b[attrE - 1] == '/' ? attrE + 1
                 : eng.scanSubtree(attrE + 1, nameS, nameE, depth, true);
         eng.selectFragment(nameS - 1, end);
@@ -265,9 +321,18 @@ final class XmlCursorImpl implements XmlCursor {
      * stashed on the engine, or {@link #MISS}.
      */
     private int locate(final String one, final String[] any) {
-        if (pending != null) {
-            for (int q = pending.head; q >= 0; q = pending.next(q)) {
-                if (pendingMatches(q, one, any)) return q;
+        if (pending != null && pending.head >= 0) {
+            if (pending.used >= 16 && any != DOCUMENT_ELEMENT) {
+                final int hit = one != null ? pending.find(this, one) : pending.firstOf(this, any);
+                if (hit >= 0) {
+                    return hit;
+                }
+            } else {
+                for (int q = pending.head; q >= 0; q = pending.next(q)) {
+                    if (pendingMatches(q, one, any)) {
+                        return q;
+                    }
+                }
             }
         }
         return liveLocate(one, any);
@@ -283,7 +348,9 @@ final class XmlCursorImpl implements XmlCursor {
      * the scope — and consumes its end tag — on a miss.
      */
     private int liveLocate(final String one, final String[] any) {
-        if (closed) return MISS;
+        if (closed) {
+            return MISS;
+        }
         if (ctx.owner != this) {
             throw new XmlException("Cursor used out of scope: a nested extraction is still active");
         }
@@ -292,22 +359,34 @@ final class XmlCursorImpl implements XmlCursor {
         while (true) {
             final int lt = Swar.memchr(b, i, eng.n, '<');
             if (lt < 0) {
-                if (nameS >= 0) throw eng.fail("Unexpected end of document", eng.n);
-                if (!rootElementSeen) throw eng.fail("No root element found", 0);
+                if (nameS >= 0) {
+                    throw eng.fail("Unexpected end of document", eng.n);
+                }
+                if (!rootElementSeen) {
+                    throw eng.fail("No root element found", 0);
+                }
                 ctx.pos = eng.n;
                 closed = true;
                 endConsumed = true;
                 return MISS;
             }
-            if (lt + 2 > eng.n) throw eng.fail("Unexpected end of document", lt);
+            if (lt + 2 > eng.n) {
+                throw eng.fail("Unexpected end of document", lt);
+            }
             final int c = b[lt + 1] & 0xFF;
             if (c == '/') {
-                if (nameS < 0) throw eng.fail("Unexpected end tag", lt);
+                if (nameS < 0) {
+                    throw eng.fail("Unexpected end tag", lt);
+                }
                 final int s = lt + 2;
                 final int e = eng.nameEnd(s);
                 final int nx = eng.closeAngleOr(e);
-                if (nx < 0) throw eng.fail("Malformed end tag", lt);
-                if (!eng.nameMatches(b, nameS, nameE - nameS, s, e)) throw eng.fail("Mismatched end tag", lt);
+                if (nx < 0) {
+                    throw eng.fail("Malformed end tag", lt);
+                }
+                if (!eng.nameMatches(b, nameS, nameE - nameS, s, e)) {
+                    throw eng.fail("Mismatched end tag", lt);
+                }
                 ctx.pos = nx;
                 closed = true;
                 endConsumed = true;
@@ -323,13 +402,19 @@ final class XmlCursorImpl implements XmlCursor {
             }
             final int s = lt + 1;
             final int e = eng.nameEnd(s);
-            if (e == s) throw eng.fail("Invalid markup", lt);
+            if (e == s) {
+                throw eng.fail("Invalid markup", lt);
+            }
             final int gt = eng.tagEndOr(e);
-            if (gt < 0) throw eng.fail("Unterminated start tag", lt);
+            if (gt < 0) {
+                throw eng.fail("Unterminated start tag", lt);
+            }
             eng.checkElement(depth + 1, lt);
             final boolean selfClose = b[gt - 1] == '/';
             if (nameS < 0) {
-                if (rootElementSeen) throw eng.fail("Multiple root elements", lt);
+                if (rootElementSeen) {
+                    throw eng.fail("Multiple root elements", lt);
+                }
                 rootElementSeen = true;
             }
             if (matches(one, any, s, e)) {
@@ -341,8 +426,10 @@ final class XmlCursorImpl implements XmlCursor {
                 return LIVE;
             }
             final int subEnd = selfClose ? gt + 1 : eng.skipSubtree(gt + 1, s, e, depth + 1);
-            if (pending == null) pending = new PendingSpans();
-            pending.add(s, e);
+            if (pending == null) {
+                pending = eng.pendingSpans();
+            }
+            pending.add(b, s, e);
             ctx.pos = subEnd;
             i = subEnd;
         }
@@ -354,19 +441,25 @@ final class XmlCursorImpl implements XmlCursor {
      */
     private void drain(final XmlCursorImpl child) {
         ctx.owner = this;
-        if (child.endConsumed) return;
+        if (child.endConsumed) {
+            return;
+        }
         child.closed = true;
         final byte[] b = eng.b;
         int i = ctx.pos;
         while (true) {
             final int lt = Swar.memchr(b, i, eng.n, '<');
-            if (lt < 0 || lt + 2 > eng.n) throw eng.fail("Unexpected end of document", eng.n);
+            if (lt < 0 || lt + 2 > eng.n) {
+                throw eng.fail("Unexpected end of document", eng.n);
+            }
             final int c = b[lt + 1] & 0xFF;
             if (c == '/') {
                 final int s = lt + 2;
                 final int e = eng.nameEnd(s);
                 final int nx = eng.closeAngleOr(e);
-                if (nx < 0) throw eng.fail("Malformed end tag", lt);
+                if (nx < 0) {
+                    throw eng.fail("Malformed end tag", lt);
+                }
                 if (!eng.nameMatches(b, child.nameS, child.nameE - child.nameS, s, e)) {
                     throw eng.fail("Mismatched end tag", lt);
                 }
@@ -380,9 +473,13 @@ final class XmlCursorImpl implements XmlCursor {
                 i = eng.bang(lt);
             } else {
                 final int e = eng.nameEnd(lt + 1);
-                if (e == lt + 1) throw eng.fail("Invalid markup", lt);
+                if (e == lt + 1) {
+                    throw eng.fail("Invalid markup", lt);
+                }
                 final int gt = eng.tagEndOr(e);
-                if (gt < 0) throw eng.fail("Unterminated start tag", lt);
+                if (gt < 0) {
+                    throw eng.fail("Unterminated start tag", lt);
+                }
                 eng.checkElement(child.depth + 1, lt);
                 i = b[gt - 1] == '/' ? gt + 1 : eng.skipSubtree(gt + 1, lt + 1, e, child.depth + 1);
             }
@@ -406,9 +503,13 @@ final class XmlCursorImpl implements XmlCursor {
     }
 
     private <T> T readValue(final int q, final Class<T> type) {
-        if (q == MISS) return null;
+        if (q == MISS) {
+            return null;
+        }
         if (q == LIVE) {
-            if (eng.hitSelfClose) return null;
+            if (eng.hitSelfClose) {
+                return null;
+            }
             ctx.pos = eng.readLeafText(eng.b, eng.hitS, eng.hitE - eng.hitS, ctx.pos, depth + 1);
             return convert(type);
         }
@@ -416,7 +517,9 @@ final class XmlCursorImpl implements XmlCursor {
         final int ne = pending.spans[(q << 2) + 1];
         pending.remove(q);
         final int gt = eng.tagEndOr(ne);
-        if (eng.b[gt - 1] == '/') return null;
+        if (eng.b[gt - 1] == '/') {
+            return null;
+        }
         eng.readLeafText(eng.b, ns, ne - ns, gt + 1, depth + 1);
         return convert(type);
     }
@@ -438,10 +541,16 @@ final class XmlCursorImpl implements XmlCursor {
     // -------------------------------------------------------------------------
 
     private boolean matches(final String one, final String[] any, final int s, final int e) {
-        if (one != null) return nameEq(one, s, e);
-        if (any == DOCUMENT_ELEMENT) return true;
+        if (one != null) {
+            return nameEq(one, s, e);
+        }
+        if (any == DOCUMENT_ELEMENT) {
+            return true;
+        }
         for (final String name : any) {
-            if (nameEq(name, s, e)) return true;
+            if (nameEq(name, s, e)) {
+                return true;
+            }
         }
         return false;
     }
@@ -459,11 +568,17 @@ final class XmlCursorImpl implements XmlCursor {
             int j = 0;
             while (j < len) {
                 final char c = want.charAt(j);
-                if (c >= 0x80) break;
-                if (c != (b[s + j] & 0xFF)) return false;
+                if (c >= 0x80) {
+                    break;
+                }
+                if (c != (b[s + j] & 0xFF)) {
+                    return false;
+                }
                 j++;
             }
-            if (j == len) return true;
+            if (j == len) {
+                return true;
+            }
         } else {
             boolean ascii = true;
             for (int j = 0; j < chars; j++) {
@@ -472,9 +587,11 @@ final class XmlCursorImpl implements XmlCursor {
                     break;
                 }
             }
-            if (ascii) return false;
+            if (ascii) {
+                return false;
+            }
         }
-        final byte[] w = want.getBytes(StandardCharsets.UTF_8);
+        final byte[] w = eng.nameBytes(want);
         return w.length == len && Arrays.equals(w, 0, len, b, s, e);
     }
 
@@ -482,14 +599,20 @@ final class XmlCursorImpl implements XmlCursor {
      * One forward scan position, shared by the chain of live cursors over it.
      */
     static final class Ctx {
+        /** Next byte to scan in the engine's stable input. */
         int pos;
+        /** Only this cursor may advance the shared position. */
         XmlCursorImpl owner;
+
+        /** Creates an unassigned position for a document or an independent replay. */
+        Ctx() {
+        }
     }
 
     /**
      * Array-backed links avoid copying all later siblings on every replay.
      */
-    private static final class PendingSpans {
+    static final class PendingSpans {
         // Quads of (nameS, nameE, previous, next); -1 ends a chain.
         private int[] spans = new int[16];
         private int used;
@@ -497,18 +620,156 @@ final class XmlCursorImpl implements XmlCursor {
         private int tail = -1;
         private int free = -1;
         private int version;
+        // Lazy bucket heads, tails, previous and next links. Each chain is in
+        // document order. At either end ~slot records the owning bucket.
+        private int[] index;
+        private int buckets;
 
+        /** Starts with room for four siblings and defers the name index until needed. */
+        PendingSpans() {
+        }
+
+        /**
+         * Resets links and invalidates the name index between documents.
+         * Large arrays are left for the engine to discard.
+         *
+         * @return whether this instance was reset and can be retained
+         */
+        boolean resetForReuse() {
+            if (spans.length > 4096) {
+                return false;
+            }
+            head = tail = free = -1;
+            used = buckets = version = 0;
+            return true;
+        }
+
+        private static int hash(final byte[] bytes, final int start, final int end) {
+            int h = 0;
+            for (int i = start; i < end; i++) {
+                h = 31 * h + (bytes[i] & 255);
+            }
+            return h;
+        }
+
+        private int bucket(final int h) {
+            return (h ^ (h >>> 16)) & (buckets - 1);
+        }
+
+        private void buildIndex(final byte[] bytes) {
+            buckets = spans.length >>> 2;
+            if (index == null || index.length < spans.length) {
+                index = new int[spans.length];
+            }
+            Arrays.fill(index, 0, 2 * buckets, -1);
+            for (int q = head; q >= 0; q = next(q)) {
+                appendIndex(bytes, q);
+            }
+        }
+
+        private void appendIndex(final byte[] bytes, final int q) {
+            final int slot = bucket(hash(bytes, spans[q << 2], spans[(q << 2) + 1]));
+            final int last = index[buckets + slot];
+            if (last < 0) {
+                index[slot] = q;
+            } else {
+                index[3 * buckets + last] = q;
+            }
+            index[buckets + slot] = q;
+            index[2 * buckets + q] = last < 0 ? ~slot : last;
+            index[3 * buckets + q] = ~slot;
+        }
+
+        private void removeIndex(final int q) {
+            final int prev = index[2 * buckets + q];
+            final int next = index[3 * buckets + q];
+            if (prev < 0) {
+                index[~prev] = next;
+            } else {
+                index[3 * buckets + prev] = next;
+            }
+            if (next < 0) {
+                index[buckets + ~next] = prev;
+            } else {
+                index[2 * buckets + next] = prev;
+            }
+        }
+
+        /**
+         * Finds the earliest pending alternative by source position. Recycled slot
+         * numbers need not follow document order.
+         *
+         * @param cursor owner of the pending spans
+         * @param names  candidate raw names
+         * @return matching slot, or {@code -1} if none matched
+         */
+        int firstOf(final XmlCursorImpl cursor, final String[] names) {
+            int first = -1;
+            for (final String name : names) {
+                final int q = find(cursor, name);
+                if (q >= 0 && (first < 0 || spans[q << 2] < spans[first << 2])) {
+                    first = q;
+                }
+            }
+            return first;
+        }
+
+        /**
+         * Builds the name index on demand and compares the full names in the
+         * selected bucket without removing a match.
+         *
+         * @param cursor cursor with access to the original input
+         * @param name   raw name to locate
+         * @return first matching slot in document order, or {@code -1} on a miss
+         */
+        int find(final XmlCursorImpl cursor, final String name) {
+            if (buckets == 0) {
+                buildIndex(cursor.eng.b);
+            }
+            int h = name.hashCode();
+            for (int i = 0; i < name.length(); i++) {
+                if (name.charAt(i) >= 128) {
+                    final byte[] bytes = cursor.eng.nameBytes(name);
+                    h = hash(bytes, 0, bytes.length);
+                    break;
+                }
+            }
+            for (int q = index[bucket(h)]; q >= 0; q = index[3 * buckets + q]) {
+                final int at = q << 2;
+                if (cursor.nameEq(name, spans[at], spans[at + 1])) {
+                    return q;
+                }
+            }
+            return -1;
+        }
+
+        /**
+         * Follows the document-order chain.
+         *
+         * @param q pending slot
+         * @return successor slot, or {@code -1} for the final sibling
+         */
         int next(final int q) {
             return spans[(q << 2) + 3];
         }
 
-        void add(final int nameStart, final int nameEnd) {
+        /**
+         * Appends a skipped sibling in document order, recycling a slot if possible.
+         * When the storage outgrows the index, the next lookup rebuilds it.
+         *
+         * @param bytes     input used to index the raw name
+         * @param nameStart first name byte after the opening angle bracket
+         * @param nameEnd   exclusive end of the name
+         */
+        void add(final byte[] bytes, final int nameStart, final int nameEnd) {
             final int q;
             if (free >= 0) {
                 q = free;
                 free = next(q);
             } else {
-                if (used << 2 == spans.length) spans = Arrays.copyOf(spans, spans.length << 1);
+                if (used << 2 == spans.length) {
+                    spans = Arrays.copyOf(spans, spans.length << 1);
+                }
                 q = used++;
             }
             final int at = q << 2;
@@ -516,23 +777,45 @@ final class XmlCursorImpl implements XmlCursor {
             spans[at + 1] = nameEnd;
             spans[at + 2] = tail;
             spans[at + 3] = -1;
-            if (tail < 0) head = q;
-            else spans[(tail << 2) + 3] = q;
+            if (tail < 0) {
+                head = q;
+            } else {
+                spans[(tail << 2) + 3] = q;
+            }
             tail = q;
+            if (buckets != 0) {
+                if (q >= buckets) {
+                    buckets = 0; // Rebuild lazily after geometric growth.
+                } else {
+                    appendIndex(bytes, q);
+                }
+            }
             version++;
         }
 
         /**
-         * Unlink in constant time; reuse slots to bound storage by peak pending siblings.
+         * Unlinks the consumed sibling from both chains in constant time and
+         * makes its slot available for a later sibling.
+         *
+         * @param q slot to remove
          */
         void remove(final int q) {
             final int at = q << 2;
             final int previous = spans[at + 2];
             final int next = spans[at + 3];
-            if (previous < 0) head = next;
-            else spans[(previous << 2) + 3] = next;
-            if (next < 0) tail = previous;
-            else spans[(next << 2) + 2] = previous;
+            if (previous < 0) {
+                head = next;
+            } else {
+                spans[(previous << 2) + 3] = next;
+            }
+            if (next < 0) {
+                tail = previous;
+            } else {
+                spans[(next << 2) + 2] = previous;
+            }
+            if (buckets != 0) {
+                removeIndex(q);
+            }
             spans[at + 3] = free;
             free = q;
             version++;

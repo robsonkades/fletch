@@ -30,16 +30,22 @@ class SentenceDisplayNameGeneratorTest {
 
     @Test
     void turnsCamelCaseMethodNamesIntoLowercaseSentences(TestInfo testInfo) {
-        assertEquals("turns camel case method names into lowercase sentences",
-                testInfo.getDisplayName());
+        assertEquals(
+                "turns camel case method names into lowercase sentences",
+                testInfo.getDisplayName()
+        );
     }
 
     @Test
     void keepsDigitsAttachedToTheirWord(TestInfo testInfo) {
         assertEquals("keeps digits attached to their word", testInfo.getDisplayName());
-        assertEquals("latin1 auto detected from iso8859 declarations",
-                new SentenceDisplayNameGenerator().generateDisplayNameForMethod(java.util.List.of(),
-                        getClass(), Sample.class.getDeclaredMethods()[0]));
+        assertEquals(
+                "latin1 auto detected from iso8859 declarations",
+                new SentenceDisplayNameGenerator().generateDisplayNameForMethod(
+                        java.util.List.of(),
+                        getClass(), Sample.class.getDeclaredMethods()[0]
+                )
+        );
     }
 
     @Test

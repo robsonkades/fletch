@@ -11,14 +11,27 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.openjdk.jmh.annotations.*;
-import org.openjdk.jmh.infra.BenchmarkParams;
-import org.openjdk.jmh.infra.ThreadParams;
-
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 
-/** Full NF-e extraction with shared pooling, a session, or a private mapping per worker. */
+import org.openjdk.jmh.annotations.Benchmark;
+import org.openjdk.jmh.annotations.BenchmarkMode;
+import org.openjdk.jmh.annotations.Fork;
+import org.openjdk.jmh.annotations.Measurement;
+import org.openjdk.jmh.annotations.Mode;
+import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
+import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.TearDown;
+import org.openjdk.jmh.annotations.Warmup;
+import org.openjdk.jmh.infra.BenchmarkParams;
+import org.openjdk.jmh.infra.ThreadParams;
+
+/**
+ * Full NF-e extraction with shared pooling, a session, or a private mapping per worker.
+ */
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
 @Warmup(iterations = 5, time = 1)
@@ -54,7 +67,9 @@ public class ConcurrentMappingBenchmark {
         public void setup(final Input input, final BenchmarkParams benchmark, final ThreadParams worker) {
             mapping = benchmark.getBenchmark().endsWith(".privatePool")
                     ? ExtractionBenchmark.nfePlan(false) : input.mapping;
-            if (benchmark.getBenchmark().endsWith(".session")) session = mapping.openSession();
+            if (benchmark.getBenchmark().endsWith(".session")) {
+                session = mapping.openSession();
+            }
             verify(input);
             final long id = Thread.currentThread().getId();
             System.out.println("FLETCH_WORKER index=" + worker.getThreadIndex()
@@ -63,13 +78,20 @@ public class ConcurrentMappingBenchmark {
 
         @TearDown
         public void close(final Input input) {
-            try { verify(input); }
-            finally { if (session != null) session.close(); }
+            try {
+                verify(input);
+            } finally {
+                if (session != null) {
+                    session.close();
+                }
+            }
         }
 
         private void verify(final Input input) {
             final var actual = session == null ? mapping.extract(input.doc) : session.extract(input.doc);
-            if (!input.expected.equals(actual)) throw new IllegalStateException("Worker result differs from fixture");
+            if (!input.expected.equals(actual)) {
+                throw new IllegalStateException("Worker result differs from fixture");
+            }
         }
     }
 
@@ -83,7 +105,9 @@ public class ConcurrentMappingBenchmark {
         return worker.session.extract(input.doc);
     }
 
-    /** Diagnostic control: retains pool atomics but removes sharing of its array between workers. */
+    /**
+     * Diagnostic control: retains pool atomics but removes sharing of its array between workers.
+     */
     @Benchmark
     public ExtractionBenchmark.Nfe privatePool(final Input input, final Worker worker) {
         return worker.mapping.extract(input.doc);

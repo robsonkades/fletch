@@ -12,14 +12,26 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.openjdk.jmh.annotations.*;
-
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-/** Bounded growth cases for short-read token scanning and out-of-order cursor replay. */
+import org.openjdk.jmh.annotations.Benchmark;
+import org.openjdk.jmh.annotations.BenchmarkMode;
+import org.openjdk.jmh.annotations.Fork;
+import org.openjdk.jmh.annotations.Measurement;
+import org.openjdk.jmh.annotations.Mode;
+import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
+import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.Warmup;
+
+/**
+ * Bounded growth cases for short-read token scanning and out-of-order cursor replay.
+ */
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(TimeUnit.MICROSECONDS)
 @Warmup(iterations = 3, time = 1)
@@ -28,9 +40,12 @@ import java.util.concurrent.TimeUnit;
 public class XmlTokenCostBenchmark {
     @State(Scope.Thread)
     public static class TokenInput {
-        @Param({"2048", "4096", "8192"}) public int size;
-        @Param({"1", "16", "65536"}) public int chunk;
-        @Param({"start", "end", "name", "attribute", "cdata"}) public String token;
+        @Param({"2048", "4096", "8192"})
+        public int size;
+        @Param({"1", "16", "65536"})
+        public int chunk;
+        @Param({"start", "end", "name", "attribute", "cdata"})
+        public String token;
         byte[] xml;
         XmlMapping<String> mapping;
         XmlLimits limits;
@@ -66,14 +81,17 @@ public class XmlTokenCostBenchmark {
 
     @State(Scope.Thread)
     public static class CursorInput {
-        @Param({"128", "512", "2048"}) public int size;
+        @Param({"128", "512", "2048"})
+        public int size;
         byte[] replay;
         byte[] ordered;
         XmlLimits limits;
-        final XmlExtractor<List<Integer>> extractor = d -> d.child("r", r -> {
-            r.child("b", b -> null);
-            return r.children("a", a -> 0);
-        });
+        final XmlExtractor<List<Integer>> extractor = d -> d.child(
+                "r", r -> {
+                    r.child("b", b -> null);
+                    return r.children("a", a -> 0);
+                }
+        );
 
         @Setup
         public void setup() {
@@ -81,7 +99,7 @@ public class XmlTokenCostBenchmark {
             replay = ("<r>" + siblings + "<b/></r>").getBytes(StandardCharsets.UTF_8);
             ordered = ("<r><b/>" + siblings + "</r>").getBytes(StandardCharsets.UTF_8);
             limits = XmlLimits.builder().maxInputBytes(replay.length).maxElements(size + 2).maxDepth(2).build();
-            for (byte[] xml : new byte[][] {replay, ordered}) {
+            for (byte[] xml : new byte[][]{replay, ordered}) {
                 final List<Integer> values = Xml.extract(xml, limits, extractor);
                 if (values.size() != size || values.stream().anyMatch(v -> v != 0)) {
                     throw new IllegalStateException("Incorrect cursor fixture result");
@@ -113,7 +131,8 @@ public class XmlTokenCostBenchmark {
             this.chunk = chunk;
         }
 
-        @Override public synchronized int read(final byte[] b, final int off, final int len) {
+        @Override
+        public synchronized int read(final byte[] b, final int off, final int len) {
             return super.read(b, off, Math.min(chunk, len));
         }
     }

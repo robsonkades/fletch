@@ -19,48 +19,33 @@ import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.BiConsumer;
 
 /**
- * A reusable extraction engine: the runtime of an {@link XmlMapping}.
+ * Executes one compiled {@link XmlMapping} at a time on a single worker.
+ * The scanner advances over the input while a state stack tracks the matched
+ * path and a separate draft stack tracks open groups. Attribute callbacks
+ * run at the start tag. A complete element binds before its group commits.
  *
- * <p>The engine executes one fused loop over the document bytes —
- * tokenizer, path matcher and value extraction in a single pass with no
- * intermediate event objects. Elements outside the mapping are crossed by a
- * depth-counting skip that only looks for markup, and values are decoded
- * lazily through the {@link XmlValue} flyweight handed to bindings.
+ * <p>UTF-8 arrays are scanned in place. Strings use reusable UTF-8 storage.
+ * On streams, a sliding window retains incomplete tokens and a shared
+ * prefix buffer preserves open captures across refills. Captures are bounded
+ * by {@link XmlLimits#maxFragmentBytes()}. Additional storage depends on
+ * nesting, selected values, drafts and the optional canonical string cache.
  *
- * <p>All scratch state (state stack, draft stack, cook buffer, window
- * buffer) belongs to the engine and is reused across documents, so
- * steady-state extraction allocates only what the caller's bindings and
- * finisher create. Obtain engines from {@link XmlMapping#newEngine()} and
- * keep one per worker; a engine must not be used from more than one thread
- * at a time.
- *
- * <h2>Streaming</h2>
- * <p>{@code byte[]} and {@code String} input is scanned in place.
- * {@link InputStream} input is <em>streamed</em> through a reusable sliding
- * window (64&nbsp;KB by default): scanned content is discarded as the window
- * refills, so memory stays bounded by the largest single token — a tag, one
- * text value, a CDATA section or a comment — rather than by the document.
- * The window grows on demand for oversized tokens up to a 16&nbsp;MiB cap.
- * XML fragment bindings additionally retain open fragment bytes across refills,
- * bounded by {@link XmlLimits#maxFragmentBytes()}.
- *
- * <h2>Well-formedness checking</h2>
- * <p>On the traversed path (elements the mapping matches) end-tag names are
- * verified and attribute syntax is enforced; errors carry the byte offset in
- * the source. Inside skipped subtrees only tag balance is checked — names
- * are not compared. {@code <!DOCTYPE} is rejected outright; only the five
- * predefined entities and character references are recognised.
+ * <p>Unmatched subtrees normally receive balance checks. Strict skipping
+ * and open captures also require matching names in those subtrees.
+ * A satisfied {@link XmlMapping.Builder#required} condition permits exit
+ * after the current step and any outstanding captures.
  *
  * <h2>Encodings</h2>
  * <p>UTF-8 and US-ASCII are scanned natively. ISO-8859-1 (detected from the
  * XML declaration) and UTF-16 (detected from the byte-order mark or a
- * {@code 3C 00}/{@code 00 3C} prefix) are transcoded once — for streams this
- * falls back to reading the document fully. Other encodings are rejected
- * with a clear error.
+ * {@code 3C 00}/{@code 00 3C} prefix) are transcoded incrementally on streams.
+ * Other encodings are rejected.
  *
  * @param <T> the mapping's result type
  */
@@ -74,6 +59,7 @@ final class XmlMappingEngine<T> extends ByteScanner {
     private static final int CANON_PROBES = 8;
     private final XmlMapping<T> mapping;
     private final Val val = new Val();
+    private XmlCursorEngine elementCursor;
     // Matched-container state stack; stack[0] is the synthetic document state.
     private int[] stack = new int[32];
     // Absolute starts, indexed by matched depth, only for mappings capturing XML.
@@ -88,17 +74,30 @@ final class XmlMappingEngine<T> extends ByteScanner {
     private String[] canonVal;
     private int canonCount;
 
+    /**
+     * Creates a worker for a single compiled definition with the default window.
+     *
+     * @param mapping tables and callbacks shared by all extractions on this engine
+     */
     XmlMappingEngine(final XmlMapping<T> mapping) {
         this(mapping, DEFAULT_WINDOW);
     }
 
     /**
-     * Test hook: a tiny window forces the refill machinery to run constantly.
+     * Sets the initial stream window size so tests can force token boundaries.
+     *
+     * @param mapping compiled definition
+     * @param window  requested initial size in bytes, with a minimum of 16
      */
     XmlMappingEngine(final XmlMapping<T> mapping, final int window) {
         super(window);
         this.mapping = mapping;
-        if (mapping.stateFragment != null) fragmentStarts = new long[stack.length];
+        if (mapping.attrHash.length > 0) {
+            attributeValues = new int[16];
+        }
+        if (mapping.stateFragment != null) {
+            fragmentStarts = new long[stack.length];
+        }
         this.strictSkip = mapping.strictSkip;
     }
 
@@ -111,7 +110,7 @@ final class XmlMappingEngine<T> extends ByteScanner {
      *
      * @param xml the encoded document
      * @return the mapping's result
-     * @throws XmlException if the document is malformed
+     * @throws XmlException if scanned content is malformed or a limit is exceeded
      */
     public T extract(final byte[] xml) {
         Objects.requireNonNull(xml, "xml");
@@ -130,14 +129,12 @@ final class XmlMappingEngine<T> extends ByteScanner {
      *
      * @param xml the document text
      * @return the mapping's result
-     * @throws XmlException if the document is malformed
+     * @throws XmlException if scanned content is malformed or a limit is exceeded
      */
     public T extract(final String xml) {
         Objects.requireNonNull(xml, "xml");
         try {
-            checkStringSize(xml);
-            final byte[] u = xml.getBytes(StandardCharsets.UTF_8);
-            prepare(u, u.length, false);
+            prepareString(xml);
             return run(scanFrom);
         } finally {
             clearExtraction();
@@ -148,12 +145,11 @@ final class XmlMappingEngine<T> extends ByteScanner {
      * Extracts from a stream, processing it through the engine's sliding
      * window. The scanner retains the current token and any open XML
      * fragment. The stream is <em>not</em> closed — lifecycle stays
-     * with the caller. ISO-8859-1 and UTF-16 streams are read fully and
-     * transcoded, as their scan is not incremental.
+     * with the caller. ISO-8859-1 and UTF-16 streams are transcoded on refill.
      *
-     * @param xml the stream to read; consumed but not closed
+     * @param xml caller-owned stream, subject to {@link XmlLimits#maxInputBytes()}
      * @return the mapping's result
-     * @throws XmlException if the document is malformed or reading fails
+     * @throws XmlException if scanning, a limit check or an input operation fails
      */
     public T extract(final InputStream xml) {
         Objects.requireNonNull(xml, "xml");
@@ -173,6 +169,13 @@ final class XmlMappingEngine<T> extends ByteScanner {
         Arrays.fill(drafts, null);
     }
 
+    /**
+     * Scans until EOF or a satisfied early-exit condition with no open capture.
+     * At normal EOF the stack must be empty and one root must have been seen.
+     *
+     * @param i scan start in the initial window
+     * @return the result of finishing the document draft
+     */
     private T run(int i) {
         done = false;
         bound = 0;
@@ -187,8 +190,12 @@ final class XmlMappingEngine<T> extends ByteScanner {
             while (lt < 0) {
                 final int sh = more(n);           // scanned content is dead here
                 if (sh < 0) {
-                    if (sp != 0) throw fail("Unexpected end of document", n);
-                    if (!rootSeen) throw fail("No root element found", 0);
+                    if (sp != 0) {
+                        throw fail("Unexpected end of document", n);
+                    }
+                    if (!rootSeen) {
+                        throw fail("No root element found", 0);
+                    }
                     return mapping.finisher.apply(drafts[0]);
                 }
                 i = 0;
@@ -197,7 +204,9 @@ final class XmlMappingEngine<T> extends ByteScanner {
             i = lt;
             while (i + 2 > n) {
                 final int sh = more(i);
-                if (sh < 0) throw fail("Unexpected end of document", i);
+                if (sh < 0) {
+                    throw fail("Unexpected end of document", i);
+                }
                 i -= sh;
             }
             final int c = b[i + 1] & 0xFF;
@@ -208,10 +217,14 @@ final class XmlMappingEngine<T> extends ByteScanner {
                     e = nameEnd(s);
                     if (e < n) {
                         nx = closeAngleOr(e);
-                        if (nx >= 0) break;
+                        if (nx >= 0) {
+                            break;
+                        }
                     }
                     final int sh = more(i);
-                    if (sh < 0) throw fail("Malformed end tag", i);
+                    if (sh < 0) {
+                        throw fail("Malformed end tag", i);
+                    }
                     i -= sh;
                 }
                 final int st = stack[sp];
@@ -222,7 +235,9 @@ final class XmlMappingEngine<T> extends ByteScanner {
                 if (mapping.stateFragment != null && mapping.stateFragment[st] >= 0) {
                     bindFragment(st, fragmentStarts[sp], nx);
                 }
-                if (g >= 0) commitGroup(g);
+                if (g >= 0) {
+                    commitGroup(g);
+                }
                 sp--;
                 i = nx;
             } else if (c == '?') {
@@ -230,22 +245,32 @@ final class XmlMappingEngine<T> extends ByteScanner {
             } else if (c == '!') {
                 i = bang(i);
             } else {
-                if (sp == 0 && rootSeen) throw fail("Multiple root elements", i);
+                if (sp == 0 && rootSeen) {
+                    throw fail("Multiple root elements", i);
+                }
                 int s, e, gt;
                 while (true) {
                     s = i + 1;
                     e = nameEnd(s);
                     if (e < n) {
-                        if (e == s) throw fail("Invalid markup", i);
+                        if (e == s) {
+                            throw fail("Invalid markup", i);
+                        }
                         gt = tagEndOr(e);
-                        if (gt >= 0) break;
+                        if (gt >= 0) {
+                            break;
+                        }
                     }
                     final int sh = more(i);
-                    if (sh < 0) throw fail("Unterminated start tag", i);
+                    if (sh < 0) {
+                        throw fail("Unterminated start tag", i);
+                    }
                     i -= sh;
                 }
                 checkElement(sp + 1, i);
-                if (sp == 0) rootSeen = true;
+                if (sp == 0) {
+                    rootSeen = true;
+                }
                 final long h = Swar.hash(b, s, e - s);
                 final int t = mapping.transition(stack[sp], h, b, s, e - s);
                 final boolean selfClose = b[gt - 1] == '/';
@@ -255,27 +280,44 @@ final class XmlMappingEngine<T> extends ByteScanner {
                     final int g = mapping.stateGroup[t];
                     final boolean capture = mapping.stateFragment != null && mapping.stateFragment[t] >= 0;
                     final long start = base + i;
-                    if (capture && fragmentStart < 0) fragmentStart = start;
-                    if (g >= 0) beginGroup(g);
-                    if (mapping.attrCount[t] != 0) bindAttrs(t, e, gt);
+                    if (capture && fragmentStart < 0) {
+                        fragmentStart = start;
+                    }
+                    if (g >= 0) {
+                        beginGroup(g);
+                    }
+                    if (mapping.attrCount[t] != 0) {
+                        bindAttrs(t);
+                    }
                     if (selfClose) {
-                        if (capture) bindFragment(t, start, gt + 1);
-                        if (g >= 0) commitGroup(g);
+                        if (capture) {
+                            bindFragment(t, start, gt + 1);
+                        }
+                        if (g >= 0) {
+                            commitGroup(g);
+                        }
                         i = gt + 1;
                     } else if (mapping.stateText[t] >= 0) {
                         i = leaf(t, mapping.stateText[t], gt + 1, sp + 1);
                     } else {
                         if (++sp == stack.length) {
                             stack = Arrays.copyOf(stack, sp << 1);
-                            if (fragmentStarts != null) fragmentStarts = Arrays.copyOf(fragmentStarts, stack.length);
+                            if (fragmentStarts != null) {
+                                fragmentStarts = Arrays.copyOf(fragmentStarts, stack.length);
+                            }
                         }
                         stack[sp] = t;
-                        if (capture) fragmentStarts[sp] = start;
+                        if (capture) {
+                            fragmentStarts[sp] = start;
+                        }
                         i = gt + 1;
                     }
                 }
             }
-            if (done && fragmentStart < 0) break;
+            if (done && fragmentStart < 0) {
+                finishTranscoding();
+                break;
+            }
         }
         return mapping.finisher.apply(drafts[0]);
     }
@@ -284,12 +326,16 @@ final class XmlMappingEngine<T> extends ByteScanner {
 
     private void bindFragment(final int state, final long start, final int end) {
         selectFragment(start, end);
-        if (fragmentStart == start) fragmentStart = -1;
+        if (fragmentStart == start) {
+            fragmentStart = -1;
+        }
         bind(mapping.stateFragment[state], valA, valS, valE);
     }
 
     private void beginGroup(final int g) {
-        if (++draftTop == drafts.length) drafts = Arrays.copyOf(drafts, draftTop << 1);
+        if (++draftTop == drafts.length) {
+            drafts = Arrays.copyOf(drafts, draftTop << 1);
+        }
         drafts[draftTop] = mapping.groupDraft[g].get();
         bound &= ~mapping.groupReset[g];
     }
@@ -302,12 +348,16 @@ final class XmlMappingEngine<T> extends ByteScanner {
 
     private void bind(final int f, final byte[] arr, final int s, final int e) {
         final long bit = 1L << f;
-        if ((mapping.onceMask & bit) != 0 && (bound & bit) != 0) return;
+        if ((mapping.onceMask & bit) != 0 && (bound & bit) != 0) {
+            return;
+        }
         val.set(arr, s, e);
         mapping.bindings[f].bind(drafts[draftTop], val);
         bound |= bit;
         final long req = mapping.requiredMask;
-        if (req != 0 && (bound & req) == req && draftTop == 0) done = true;
+        if (req != 0 && (bound & req) == req && draftTop == 0) {
+            done = true;
+        }
     }
 
     /**
@@ -316,47 +366,29 @@ final class XmlMappingEngine<T> extends ByteScanner {
      */
     private int leaf(final int t, final int f, final int start, final int depth) {
         final int nx = readLeafText(mapping.blob, mapping.stateNameOff[t], mapping.stateNameLen[t], start, depth);
-        if (valS < valE) bind(f, valA, valS, valE);
+        if (valS < valE) {
+            bind(f, valA, valS, valE);
+        }
         return nx;
     }
 
     // ------------------------------------------------------------------ attributes
 
     /**
-     * Parses the attribute region of a start tag whose state declared
-     * attribute targets, binding matches. The whole tag is already in the
-     * window. Stops as soon as every declared attribute has been seen.
+     * Reuse the validated offsets from tagEndOr, in source order.
      */
-    private void bindAttrs(final int t, final int from, final int gt) {
-        final int cnt = mapping.attrCount[t];
-        int remaining = cnt;
-        int j = from;
-        while (remaining > 0) {
-            while (j < gt && (b[j] & 0xFF) <= ' ') j++;
-            if (j >= gt || b[j] == '/') return;
-            final int as = j;
-            while (j < gt) {
-                final int c = b[j] & 0xFF;
-                if (c == '=' || c <= ' ') break;
-                j++;
-            }
-            final int ae = j;
-            if (ae == as) throw fail("Malformed attribute", as);
-            while (j < gt && (b[j] & 0xFF) <= ' ') j++;
-            if (j >= gt || b[j] != '=') throw fail("Malformed attribute", as);
-            j++;
-            while (j < gt && (b[j] & 0xFF) <= ' ') j++;
-            if (j >= gt) throw fail("Malformed attribute", as);
-            final int q = b[j] & 0xFF;
-            if (q != '"' && q != '\'') throw fail("Unquoted attribute value", j);
-            final int vs = ++j;
-            final int ve = Swar.memchr(b, j, gt, q);
-            if (ve < 0) throw fail("Unterminated attribute value", vs);
-            j = ve + 1;
-            final long h = Swar.hash(b, as, ae - as);
-            final int field = mapping.attribute(t, h, b, as, ae - as);
+    private void bindAttrs(final int state) {
+        int remaining = mapping.attrCount[state];
+        for (int i = 0; i < attributeEnd && remaining > 0; i += 2) {
+            final int as = attributeSpans[i];
+            final int len = attributeSpans[i + 1] - as;
+            final int field = mapping.attribute(state, Swar.hash(b, as, len), b, as, len);
             if (field >= 0) {
-                if (ve > vs) bindAttrValue(field, vs, ve);
+                final int vs = attributeValues[i];
+                final int ve = attributeValues[i + 1];
+                if (ve > vs) {
+                    bindAttrValue(field, vs, ve);
+                }
                 remaining--;
             }
         }
@@ -398,7 +430,9 @@ final class XmlMappingEngine<T> extends ByteScanner {
             for (int probe = 0; probe < CANON_PROBES; probe++) {
                 final String hit = canonVal[idx];
                 if (hit == null) {
-                    if (size < CANON_MAX_SIZE && canonCount >= size / 2) break;
+                    if (size < CANON_MAX_SIZE && canonCount >= size / 2) {
+                        break;
+                    }
                     canonHash[idx] = h;
                     canonBytes[idx] = Arrays.copyOfRange(a, s, e);
                     canonVal[idx] = new String(a, s, len, StandardCharsets.UTF_8);
@@ -411,7 +445,9 @@ final class XmlMappingEngine<T> extends ByteScanner {
                 }
                 idx = (idx + 1) & mask;
             }
-            if (size == CANON_MAX_SIZE) return new String(a, s, len, StandardCharsets.UTF_8);
+            if (size == CANON_MAX_SIZE) {
+                return new String(a, s, len, StandardCharsets.UTF_8);
+            }
             growCanonicalCache();
         }
     }
@@ -429,12 +465,18 @@ final class XmlMappingEngine<T> extends ByteScanner {
         // after a hole to preserve cluster order, including wraparound;
         // doubling then cannot increase an existing entry's probe distance.
         int start = 0;
-        while (oldVal[start] != null) start++;
+        while (oldVal[start] != null) {
+            start++;
+        }
         for (int offset = 1; offset <= oldVal.length; offset++) {
             final int from = (start + offset) & oldMask;
-            if (oldVal[from] == null) continue;
+            if (oldVal[from] == null) {
+                continue;
+            }
             int to = (int) oldHash[from] & (size - 1);
-            while (values[to] != null) to = (to + 1) & (size - 1);
+            while (values[to] != null) {
+                to = (to + 1) & (size - 1);
+            }
             hashes[to] = oldHash[from];
             bytes[to] = oldBytes[from];
             values[to] = oldVal[from];
@@ -446,6 +488,25 @@ final class XmlMappingEngine<T> extends ByteScanner {
 
     // ------------------------------------------------------------------ value flyweight
 
+    /**
+     * Adapts an extractor to the internal fragment callback. Only this engine
+     * may invoke the adapter, using its own value view over the captured bytes.
+     *
+     * @param <D>       type of the receiving draft
+     * @param <V>       extractor result type
+     * @param extractor reads the captured element with a scoped cursor
+     * @param binding   receives the draft and extractor result, including {@code null}
+     * @return a binding that borrows the engine's cursor for the callback
+     */
+    static <D, V> XmlBinding<D> elementBinding(final XmlExtractor<V> extractor, final BiConsumer<D, V> binding) {
+        return (draft, value) -> binding.accept(draft, ((XmlMappingEngine<?>.Val) value).element(extractor));
+    }
+
+    /**
+     * Reuses one byte range for successive binding calls. A fragment extractor
+     * borrows this range until its callback returns. Retaining the view would
+     * expose subsequent values or a released input.
+     */
     private final class Val implements XmlValue {
 
         private byte[] a;
@@ -458,9 +519,24 @@ final class XmlMappingEngine<T> extends ByteScanner {
             this.e = end;
         }
 
+        <V> V element(final XmlExtractor<V> extractor) {
+            if (elementCursor == null) {
+                elementCursor = new XmlCursorEngine();
+            }
+            return elementCursor.extractElement(a, s, e, limits, extractor);
+        }
+
         @Override
         public String asString() {
             return new String(a, s, e - s, StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public <V> V as(final Class<V> type) {
+            if (type == LocalDate.class) {
+                return TypeConverter.convert(a, s, e, type);
+            }
+            return XmlValue.super.as(type);
         }
 
         @Override

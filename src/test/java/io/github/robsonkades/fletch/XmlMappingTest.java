@@ -15,10 +15,6 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-
 import java.io.ByteArrayInputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
@@ -31,6 +27,10 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -49,16 +49,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class XmlMappingTest {
 
-    enum Status { ACTIVE, INACTIVE }
+    enum Status {ACTIVE, INACTIVE}
 
     // ------------------------------------------------------------------ NF-e (mirrors XmlFixturesTest)
 
-    record NfeIde(Long number, Instant issuedAt) {}
-    record NfeParty(String taxId, String name, String uf) {}
-    record NfeItem(Integer number, String code, String description, BigDecimal amount) {}
-    record NfeProtocol(String accessKey, Integer status, String reason) {}
+    record NfeIde(Long number, Instant issuedAt) {
+    }
+
+    record NfeParty(String taxId, String name, String uf) {
+    }
+
+    record NfeItem(Integer number, String code, String description, BigDecimal amount) {
+    }
+
+    record NfeProtocol(String accessKey, Integer status, String reason) {
+    }
+
     record Nfe(String id, NfeIde ide, NfeParty emit, NfeParty dest,
-               List<NfeItem> items, BigDecimal totalAmount, NfeProtocol protocol) {}
+               List<NfeItem> items, BigDecimal totalAmount, NfeProtocol protocol) {
+    }
 
     static final class NfeDraft {
         String id;
@@ -73,10 +82,12 @@ class XmlMappingTest {
         String reason;
 
         Nfe toNfe() {
-            return new Nfe(id, new NfeIde(number, issuedAt),
+            return new Nfe(
+                    id, new NfeIde(number, issuedAt),
                     new NfeParty(emitTax, emitName, emitUf),
                     new NfeParty(destTax, destName, destUf),
-                    items, total, new NfeProtocol(accessKey, status, reason));
+                    items, total, new NfeProtocol(accessKey, status, reason)
+            );
         }
     }
 
@@ -103,18 +114,20 @@ class XmlMappingTest {
             .text("/nfeProc/NFe/infNFe/emit/CNPJ", (d, v) -> d.emitTax = v.asString())
             .text("/nfeProc/NFe/infNFe/emit/xNome", (d, v) -> d.emitName = v.asString())
             .text("/nfeProc/NFe/infNFe/emit/enderEmit/UF", (d, v) -> d.emitUf = v.asString())
-            .firstOf((d, v) -> d.destTax = v.asString(),
+            .firstOf(
+                    (d, v) -> d.destTax = v.asString(),
                     "/nfeProc/NFe/infNFe/dest/CPF",
                     "/nfeProc/NFe/infNFe/dest/CNPJ",
-                    "/nfeProc/NFe/infNFe/dest/idEstrangeiro")
+                    "/nfeProc/NFe/infNFe/dest/idEstrangeiro"
+            )
             .text("/nfeProc/NFe/infNFe/dest/xNome", (d, v) -> d.destName = v.asString())
             .text("/nfeProc/NFe/infNFe/dest/enderDest/UF", (d, v) -> d.destUf = v.asString())
             .group("/nfeProc/NFe/infNFe/det", ItemDraft::new, (d, i) -> d.items.add(i.toItem()))
-                .attr("@nItem", (i, v) -> i.n = v.asInt())
-                .text("prod/cProd", (i, v) -> i.code = v.asString())
-                .text("prod/xProd", (i, v) -> i.description = v.asString())
-                .text("prod/vProd", (i, v) -> i.amount = v.asDecimal())
-                .endGroup()
+            .attr("@nItem", (i, v) -> i.n = v.asInt())
+            .text("prod/cProd", (i, v) -> i.code = v.asString())
+            .text("prod/xProd", (i, v) -> i.description = v.asString())
+            .text("prod/vProd", (i, v) -> i.amount = v.asDecimal())
+            .endGroup()
             .text("/nfeProc/NFe/infNFe/total/ICMSTot/vNF", (d, v) -> d.total = v.asDecimal())
             .build(NfeDraft::toNfe);
 
@@ -123,10 +136,13 @@ class XmlMappingTest {
             new NfeIde(27436L, Instant.parse("2024-06-20T14:27:22Z")),
             new NfeParty("12345678000195", "EXEMPLO EDUCACAO LTDA", "SP"),
             new NfeParty("12345678909", "JOSE DA SILVA", "SC"),
-            List.of(new NfeItem(1, "PRD00003",
-                    "Material Didatico - Curso de Arquitetura de Software", new BigDecimal("263.89"))),
+            List.of(new NfeItem(
+                    1, "PRD00003",
+                    "Material Didatico - Curso de Arquitetura de Software", new BigDecimal("263.89")
+            )),
             new BigDecimal("263.89"),
-            new NfeProtocol("35240612345678000195550010000274361328488326", 100, "Autorizado o uso da NF-e"));
+            new NfeProtocol("35240612345678000195550010000274361328488326", 100, "Autorizado o uso da NF-e")
+    );
 
     private static byte[] fixture(final String path) {
         try (InputStream in = XmlMappingTest.class.getResourceAsStream(path)) {
@@ -137,7 +153,9 @@ class XmlMappingTest {
         }
     }
 
-    /** Feeds bytes in random 1-7 byte sips — hammers every window-refill path. */
+    /**
+     * Feeds bytes in random 1-7 byte sips — hammers every window-refill path.
+     */
     static final class Drip extends InputStream {
         private final byte[] data;
         private final java.util.Random rnd;
@@ -155,7 +173,9 @@ class XmlMappingTest {
 
         @Override
         public int read(final byte[] out, final int off, final int len) {
-            if (pos >= data.length) return -1;
+            if (pos >= data.length) {
+                return -1;
+            }
             final int k = Math.min(len, Math.min(1 + rnd.nextInt(7), data.length - pos));
             System.arraycopy(data, pos, out, off, k);
             pos += k;
@@ -163,7 +183,9 @@ class XmlMappingTest {
         }
     }
 
-    /** Runs a one-leaf plan over {@code <v>...</v>} and applies an accessor. */
+    /**
+     * Runs a one-leaf plan over {@code <v>...</v>} and applies an accessor.
+     */
     @SuppressWarnings("unchecked")
     private static <R> R leafValue(final String xml, final Function<XmlValue, R> accessor) {
         final Object[] box = new Object[1];
@@ -179,8 +201,10 @@ class XmlMappingTest {
 
         @Test
         void extractsTheAuthorizedInvoiceFromBytes() {
-            assertEquals(EXPECTED_NFE, NFE_PLAN.extract(
-                    fixture("/fixtures/invoice/35240612345678000195550010000274361328488326-procNFe.xml")));
+            assertEquals(
+                    EXPECTED_NFE, NFE_PLAN.extract(
+                            fixture("/fixtures/invoice/35240612345678000195550010000274361328488326-procNFe.xml"))
+            );
         }
 
         @Test
@@ -222,14 +246,17 @@ class XmlMappingTest {
     @DisplayName("Public facade")
     class PublicFacade {
 
-        record Point(Integer x, Integer y) {}
+        record Point(Integer x, Integer y) {
+        }
 
         // Everything else in this file reaches the engine through the
         // package-private builder; this pins the public entry points a
         // library user actually calls: Xml.mapping + the extract overloads.
         @Test
         void xmlMappingAndEveryExtractOverloadAgree() {
-            final class Draft { Integer x, y; }
+            final class Draft {
+                Integer x, y;
+            }
             final XmlMapping<Point> plan = Xml.mapping(Draft::new)
                     .text("/p/x", (d, v) -> d.x = v.asInt())
                     .text("/p/y", (d, v) -> d.y = v.asInt())
@@ -239,8 +266,10 @@ class XmlMappingTest {
             final Point expected = new Point(1, 2);
             assertEquals(expected, Xml.extract(xml, plan));
             assertEquals(expected, Xml.extract(xml.getBytes(StandardCharsets.UTF_8), plan));
-            assertEquals(expected, Xml.extract(
-                    new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), plan));
+            assertEquals(
+                    expected, Xml.extract(
+                            new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)), plan)
+            );
         }
     }
 
@@ -250,8 +279,11 @@ class XmlMappingTest {
 
         @Test
         void reorderedDocumentsProduceTheSameResult() {
-            record Address(String city, String zip) {}
-            final class Draft { String city, zip; }
+            record Address(String city, String zip) {
+            }
+            final class Draft {
+                String city, zip;
+            }
             final XmlMapping<Address> plan = XmlMapping.builder(Draft::new)
                     .text("/address/city", (d, v) -> d.city = v.asString())
                     .text("/address/zip", (d, v) -> d.zip = v.asString())
@@ -264,16 +296,20 @@ class XmlMappingTest {
 
         @Test
         void fullyReversedDocumentFillsAllSlots() {
-            final class Draft { Integer a, b, c, d; }
+            final class Draft {
+                Integer a, b, c, d;
+            }
             final XmlMapping<int[]> plan = XmlMapping.builder(Draft::new)
                     .text("/person/a", (d, v) -> d.a = v.asInt())
                     .text("/person/b", (d, v) -> d.b = v.asInt())
                     .text("/person/c", (d, v) -> d.c = v.asInt())
                     .text("/person/d", (d, v) -> d.d = v.asInt())
-                    .build(d -> new int[] {d.a, d.b, d.c, d.d});
+                    .build(d -> new int[]{d.a, d.b, d.c, d.d});
 
-            assertEquals("[1, 2, 3, 4]", java.util.Arrays.toString(
-                    plan.extract(fixture("/fixtures/order/reverse-full.xml"))));
+            assertEquals(
+                    "[1, 2, 3, 4]", java.util.Arrays.toString(
+                            plan.extract(fixture("/fixtures/order/reverse-full.xml")))
+            );
         }
 
         @Test
@@ -286,7 +322,9 @@ class XmlMappingTest {
 
         @Test
         void missingMiddleElementLeavesItsSlotNull() {
-            final class Draft { Integer a, b, c; }
+            final class Draft {
+                Integer a, b, c;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .text("/r/b", (d, v) -> d.b = v.asInt())
                     .text("/r/a", (d, v) -> d.a = v.asInt())
@@ -300,7 +338,9 @@ class XmlMappingTest {
 
         @Test
         void nestedBlockAndEarlierSiblingBothBind() {
-            final class Draft { Integer first, x; }
+            final class Draft {
+                Integer first, x;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .text("/r/second/x", (d, v) -> d.x = v.asInt())
                     .text("/r/first", (d, v) -> d.first = v.asInt())
@@ -312,7 +352,9 @@ class XmlMappingTest {
 
         @Test
         void wideSiblingsBindRegardlessOfDeclarationOrder() {
-            final class Draft { Integer n20, n1, n10; }
+            final class Draft {
+                Integer n20, n1, n10;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .text("/list/n20", (d, v) -> d.n20 = v.asInt())
                     .text("/list/n1", (d, v) -> d.n1 = v.asInt())
@@ -329,18 +371,26 @@ class XmlMappingTest {
     @DisplayName("Groups")
     class Groups {
 
-        record Employee(String firstName, String lastName) {}
+        record Employee(String firstName, String lastName) {
+        }
 
         @Test
         void groupCollectsOneDraftPerOccurrence() {
-            final class Dept { String name; final List<Employee> employees = new ArrayList<>(); }
-            final class Emp { String first, last; }
+            final class Dept {
+                String name;
+                final List<Employee> employees = new ArrayList<>();
+            }
+            final class Emp {
+                String first, last;
+            }
             final XmlMapping<Dept> plan = XmlMapping.builder(Dept::new)
-                    .group("/company/department/employees/employee", Emp::new,
-                            (d, e) -> d.employees.add(new Employee(e.first, e.last)))
-                        .text("firstName", (e, v) -> e.first = v.asString())
-                        .text("lastName", (e, v) -> e.last = v.asString())
-                        .endGroup()
+                    .group(
+                            "/company/department/employees/employee", Emp::new,
+                            (d, e) -> d.employees.add(new Employee(e.first, e.last))
+                    )
+                    .text("firstName", (e, v) -> e.first = v.asString())
+                    .text("lastName", (e, v) -> e.last = v.asString())
+                    .endGroup()
                     .text("/company/department/name", (d, v) -> d.name = v.asString())
                     .build(d -> d);
 
@@ -351,14 +401,22 @@ class XmlMappingTest {
 
         @Test
         void realisticInvoiceWithNestedStructuresAndAttributes() {
-            record Item(String sku, Integer qty) {}
+            record Item(String sku, Integer qty) {
+            }
             record Invoice(Long number, boolean urgent, String customer, String city, String zip,
-                           List<Item> items, BigDecimal total) {}
+                           List<Item> items, BigDecimal total) {
+            }
             final class Draft {
-                Long number; Boolean urgent; String customer, city, zip; BigDecimal total;
+                Long number;
+                Boolean urgent;
+                String customer, city, zip;
+                BigDecimal total;
                 final List<Item> items = new ArrayList<>();
             }
-            final class ItemD { String sku; Integer qty; }
+            final class ItemD {
+                String sku;
+                Integer qty;
+            }
 
             final XmlMapping<Invoice> plan = XmlMapping.builder(Draft::new)
                     .text("/invoice/total", (d, v) -> d.total = v.asDecimal())
@@ -366,16 +424,20 @@ class XmlMappingTest {
                     .text("/invoice/customer/address/city", (d, v) -> d.city = v.asString())
                     .text("/invoice/customer/address/zip", (d, v) -> d.zip = v.asString())
                     .group("/invoice/items/item", ItemD::new, (d, i) -> d.items.add(new Item(i.sku, i.qty)))
-                        .text("sku", (i, v) -> i.sku = v.asString())
-                        .text("qty", (i, v) -> i.qty = v.asInt())
-                        .endGroup()
+                    .text("sku", (i, v) -> i.sku = v.asString())
+                    .text("qty", (i, v) -> i.qty = v.asInt())
+                    .endGroup()
                     .attr("/invoice@number", (d, v) -> d.number = v.asLong())
                     .attr("/invoice@urgent", (d, v) -> d.urgent = v.asBoolean())
-                    .build(d -> new Invoice(d.number, Boolean.TRUE.equals(d.urgent), d.customer, d.city, d.zip,
-                            d.items, d.total));
+                    .build(d -> new Invoice(
+                            d.number, Boolean.TRUE.equals(d.urgent), d.customer, d.city, d.zip,
+                            d.items, d.total
+                    ));
 
-            final Invoice expected = new Invoice(1042L, true, "Ana Souza", "Curitiba", "80000-000",
-                    List.of(new Item("A-100", 2), new Item("B-200", 1)), new BigDecimal("150.00"));
+            final Invoice expected = new Invoice(
+                    1042L, true, "Ana Souza", "Curitiba", "80000-000",
+                    List.of(new Item("A-100", 2), new Item("B-200", 1)), new BigDecimal("150.00")
+            );
             assertEquals(expected, plan.extract(fixture("/fixtures/realistic/invoice.xml")));
         }
 
@@ -383,8 +445,8 @@ class XmlMappingTest {
         void selfClosingGroupOccurrencesCommitWithAttributesOnly() {
             final XmlMapping<List<String>> plan = XmlMapping.<List<String>>builder(ArrayList::new)
                     .group("/r/item", () -> new String[1], (d, i) -> d.add(i[0]))
-                        .attr("@sku", (i, v) -> i[0] = v.asString())
-                        .endGroup()
+                    .attr("@sku", (i, v) -> i[0] = v.asString())
+                    .endGroup()
                     .build(d -> d);
             final List<String> skus = plan.extract("<r><item/><item sku=\"X\"/><item sku=\"Y\"></item></r>");
             assertEquals(3, skus.size());
@@ -395,15 +457,19 @@ class XmlMappingTest {
 
         @Test
         void nestedGroupsCommitInnerOccurrencesToTheEnclosingDraft() {
-            record Order(String id, List<List<String>> batches) {}
-            final class OrderD { String id; final List<List<String>> batches = new ArrayList<>(); }
+            record Order(String id, List<List<String>> batches) {
+            }
+            final class OrderD {
+                String id;
+                final List<List<String>> batches = new ArrayList<>();
+            }
             final XmlMapping<Order> plan = XmlMapping.builder(OrderD::new)
                     .attr("/order@id", (d, v) -> d.id = v.asString())
                     .group("/order/batch", () -> new ArrayList<String>(), (d, b) -> d.batches.add(b))
-                        .group("item", () -> new String[1], (b, i) -> b.add(i[0]))
-                            .text("sku", (i, v) -> i[0] = v.asString())
-                            .endGroup()
-                        .endGroup()
+                    .group("item", () -> new String[1], (b, i) -> b.add(i[0]))
+                    .text("sku", (i, v) -> i[0] = v.asString())
+                    .endGroup()
+                    .endGroup()
                     .build(d -> new Order(d.id, d.batches));
 
             final Order order = plan.extract("""
@@ -418,11 +484,13 @@ class XmlMappingTest {
         void firstOfInsideAGroupResetsPerOccurrence() {
             final XmlMapping<List<String>> plan = XmlMapping.<List<String>>builder(ArrayList::new)
                     .group("/r/p", () -> new String[1], (d, p) -> d.add(p[0]))
-                        .firstOf((p, v) -> p[0] = v.asString(), "cpf", "cnpj")
-                        .endGroup()
+                    .firstOf((p, v) -> p[0] = v.asString(), "cpf", "cnpj")
+                    .endGroup()
                     .build(d -> d);
-            assertEquals(List.of("1", "2"),
-                    plan.extract("<r><p><cpf>1</cpf></p><p><cnpj>2</cnpj></p></r>"));
+            assertEquals(
+                    List.of("1", "2"),
+                    plan.extract("<r><p><cpf>1</cpf></p><p><cnpj>2</cnpj></p></r>")
+            );
         }
     }
 
@@ -432,7 +500,9 @@ class XmlMappingTest {
 
         @Test
         void firstOfBindsWhicheverAlternativeAppearsFirst() {
-            final class Draft { String tax, name; }
+            final class Draft {
+                String tax, name;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .firstOf((d, v) -> d.tax = v.asString(), "/dest/CPF", "/dest/CNPJ")
                     .text("/dest/name", (d, v) -> d.name = v.asString())
@@ -457,7 +527,9 @@ class XmlMappingTest {
 
         @Test
         void requiredSlotsStopTheScanOnceSatisfied() {
-            final class Draft { Integer a, b; }
+            final class Draft {
+                Integer a, b;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .text("/r/a", (d, v) -> d.a = v.asInt())
                     .text("/r/b", (d, v) -> d.b = v.asInt())
@@ -490,7 +562,9 @@ class XmlMappingTest {
 
         @Test
         void surroundingWhitespaceTrimmedAndBlankNeverBinds() {
-            final class Draft { String padded, blank; }
+            final class Draft {
+                String padded, blank;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .text("/r/padded", (d, v) -> d.padded = v.asString())
                     .text("/r/blank", (d, v) -> d.blank = v.asString())
@@ -502,7 +576,9 @@ class XmlMappingTest {
 
         @Test
         void selfClosingAndEmptyElementsNeverBind() {
-            final class Draft { String selfClosing, empty, full; }
+            final class Draft {
+                String selfClosing, empty, full;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .text("/r/selfClosing", (d, v) -> d.selfClosing = v.asString())
                     .text("/r/empty", (d, v) -> d.empty = v.asString())
@@ -551,7 +627,10 @@ class XmlMappingTest {
 
         @Test
         void defaultNamespaceMatchesByPlainName() {
-            final class Draft { Integer id; BigDecimal total; }
+            final class Draft {
+                Integer id;
+                BigDecimal total;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .text("/order/id", (d, v) -> d.id = v.asInt())
                     .text("/order/total", (d, v) -> d.total = v.asDecimal())
@@ -571,7 +650,12 @@ class XmlMappingTest {
 
         @Test
         void attributesAndElementTextBindTogether() {
-            final class Draft { Integer id; BigDecimal total; Boolean urgent; String ref, sku, content; }
+            final class Draft {
+                Integer id;
+                BigDecimal total;
+                Boolean urgent;
+                String ref, sku, content;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .attr("/order/item@sku", (d, v) -> d.sku = v.asString())
                     .text("/order/item", (d, v) -> d.content = v.asString())
@@ -609,7 +693,9 @@ class XmlMappingTest {
 
         private XmlMapping<String[]> mapping(final boolean strict) {
             final XmlMapping.Builder<String[]> b = XmlMapping.builder(() -> new String[1]);
-            if (strict) b.strictSkip();
+            if (strict) {
+                b.strictSkip();
+            }
             return b.text("/r/want", (d, v) -> d[0] = v.asString()).build(d -> d);
         }
 
@@ -620,29 +706,39 @@ class XmlMappingTest {
 
         @Test
         void strictSkipRejectsMismatchedEndTagsInsideSkippedSubtrees() {
-            final XmlException e = assertThrows(XmlException.class,
-                    () -> mapping(true).extract("<r><want>x</want><junk><a></b></junk></r>"));
+            final XmlException e = assertThrows(
+                    XmlException.class,
+                    () -> mapping(true).extract("<r><want>x</want><junk><a></b></junk></r>")
+            );
             assertTrue(e.getMessage().contains("Mismatched end tag"), e.getMessage());
         }
 
         @Test
         void strictSkipRejectsAnEndTagClosingTheSkippedElementItself() {
-            final XmlException e = assertThrows(XmlException.class,
-                    () -> mapping(true).extract("<r><want>x</want><junk></wrong></r>"));
+            final XmlException e = assertThrows(
+                    XmlException.class,
+                    () -> mapping(true).extract("<r><want>x</want><junk></wrong></r>")
+            );
             assertTrue(e.getMessage().contains("Mismatched end tag"), e.getMessage());
         }
 
         @Test
         void strictSkipAcceptsWellFormedSkippedSubtrees() {
-            assertEquals("x", mapping(true).extract(
-                    "<r><want>x</want><junk a=\"b>c\"><d><e/><f>t</f></d><!--c--><?p?></junk></r>")[0]);
+            assertEquals(
+                    "x", mapping(true).extract(
+                            "<r><want>x</want><junk a=\"b>c\"><d><e/><f>t</f></d><!--c--><?p?></junk></r>")[0]
+            );
         }
 
         @Test
         void strictSkipVerifiesSubtreesDeeperThanTheInitialStack() {
             final StringBuilder sb = new StringBuilder("<r><want>x</want><junk>");
-            for (int k = 0; k < 40; k++) sb.append("<n").append(k).append('>');
-            for (int k = 39; k >= 0; k--) sb.append("</n").append(k).append('>');
+            for (int k = 0; k < 40; k++) {
+                sb.append("<n").append(k).append('>');
+            }
+            for (int k = 39; k >= 0; k--) {
+                sb.append("</n").append(k).append('>');
+            }
             sb.append("</junk></r>");
             assertEquals("x", mapping(true).extract(sb.toString())[0]);
         }
@@ -652,15 +748,19 @@ class XmlMappingTest {
             final String xml = "<r><want>x</want><junk><deep-element-name>t</deep-element-name></junk></r>";
             final byte[] doc = xml.getBytes(StandardCharsets.UTF_8);
             for (long seed = 0; seed < 20; seed++) {
-                assertEquals("x", new XmlMappingEngine<>(mapping(true), 16)
-                        .extract(new Drip(doc, seed))[0], "seed " + seed);
+                assertEquals(
+                        "x", new XmlMappingEngine<>(mapping(true), 16)
+                                .extract(new Drip(doc, seed))[0], "seed " + seed
+                );
             }
             final byte[] bad = xml.replace("</deep-element-name>", "</other-element-name>")
                     .getBytes(StandardCharsets.UTF_8);
             for (long seed = 0; seed < 20; seed++) {
                 final long s = seed;
-                assertThrows(XmlException.class, () -> new XmlMappingEngine<>(mapping(true), 16)
-                        .extract(new Drip(bad, s)), "seed " + seed);
+                assertThrows(
+                        XmlException.class, () -> new XmlMappingEngine<>(mapping(true), 16)
+                                .extract(new Drip(bad, s)), "seed " + seed
+                );
             }
         }
     }
@@ -687,10 +787,12 @@ class XmlMappingTest {
             final byte[] doc = sb.toString().getBytes(StandardCharsets.UTF_8);
 
             final XmlMapping<int[]> plan = XmlMapping.builder(() -> new int[2])
-                    .text("/r/i", (d, v) -> {
-                        d[0]++;
-                        d[1] += v.asInt();
-                    })
+                    .text(
+                            "/r/i", (d, v) -> {
+                                d[0]++;
+                                d[1] += v.asInt();
+                            }
+                    )
                     .build(d -> d);
             final int[] viaBytes = plan.extract(doc);
             final int[] viaStream = new XmlMappingEngine<>(plan, 64).extract(new Drip(doc, 42));
@@ -702,7 +804,9 @@ class XmlMappingTest {
         @Test
         void tokensStraddlingRefillsSurviveEntitiesCrlfAndCdata() {
             final String xml = "<r><v>alpha &amp; beta\r\ngamma &#128512;</v><w>a<![CDATA[x < y]]>b</w></r>";
-            final class Draft { String v, w; }
+            final class Draft {
+                String v, w;
+            }
             final XmlMapping<Draft> plan = XmlMapping.builder(Draft::new)
                     .text("/r/v", (d, v) -> d.v = v.asString())
                     .text("/r/w", (d, v) -> d.w = v.asString())
@@ -739,8 +843,10 @@ class XmlMappingTest {
                     .text("/book/title", (d, v) -> d[0] = v.asString())
                     .build(d -> d);
             final byte[] cut = "<book><title>Du".getBytes(StandardCharsets.UTF_8);
-            assertThrows(XmlException.class,
-                    () -> new XmlMappingEngine<>(plan, 64).extract(new Drip(cut, 5)));
+            assertThrows(
+                    XmlException.class,
+                    () -> new XmlMappingEngine<>(plan, 64).extract(new Drip(cut, 5))
+            );
         }
     }
 
@@ -770,9 +876,11 @@ class XmlMappingTest {
             final XmlMapping<String[]> plan = XmlMapping.builder(() -> new String[1])
                     .text("/r/a", (d, v) -> d[0] = v.asString())
                     .build(d -> d);
-            final XmlException e = assertThrows(XmlException.class, () -> plan.extract(
-                    "<?xml version=\"1.0\" encoding=\"EBCDIC-CP-US\"?><r><a>x</a></r>"
-                            .getBytes(StandardCharsets.ISO_8859_1)));
+            final XmlException e = assertThrows(
+                    XmlException.class, () -> plan.extract(
+                            "<?xml version=\"1.0\" encoding=\"EBCDIC-CP-US\"?><r><a>x</a></r>"
+                                    .getBytes(StandardCharsets.ISO_8859_1))
+            );
             assertTrue(e.getMessage().contains("EBCDIC-CP-US"));
         }
     }
@@ -789,32 +897,42 @@ class XmlMappingTest {
 
         @Test
         void mismatchedTagsThrow() {
-            assertThrows(XmlException.class,
-                    () -> leafPlan("/book/title").extract(fixture("/fixtures/errors/mismatched-tags.xml")));
+            assertThrows(
+                    XmlException.class,
+                    () -> leafPlan("/book/title").extract(fixture("/fixtures/errors/mismatched-tags.xml"))
+            );
         }
 
         @Test
         void truncatedDocumentThrows() {
-            assertThrows(XmlException.class,
-                    () -> leafPlan("/book/title").extract(fixture("/fixtures/errors/truncated.xml")));
+            assertThrows(
+                    XmlException.class,
+                    () -> leafPlan("/book/title").extract(fixture("/fixtures/errors/truncated.xml"))
+            );
         }
 
         @Test
         void undeclaredEntityThrows() {
-            assertThrows(XmlException.class,
-                    () -> leafPlan("/a/b").extract(fixture("/fixtures/errors/undeclared-entity.xml")));
+            assertThrows(
+                    XmlException.class,
+                    () -> leafPlan("/a/b").extract(fixture("/fixtures/errors/undeclared-entity.xml"))
+            );
         }
 
         @Test
         void doctypeIsRejected() {
-            assertThrows(XmlException.class,
-                    () -> leafPlan("/r/a").extract(fixture("/fixtures/errors/xxe-doctype.xml")));
+            assertThrows(
+                    XmlException.class,
+                    () -> leafPlan("/r/a").extract(fixture("/fixtures/errors/xxe-doctype.xml"))
+            );
         }
 
         @Test
         void mismatchedEndTagOnTheTraversedPathThrows() {
-            assertThrows(XmlException.class,
-                    () -> leafPlan("/a/c").extract("<a><c>x</wrong></a>"));
+            assertThrows(
+                    XmlException.class,
+                    () -> leafPlan("/a/c").extract("<a><c>x</wrong></a>")
+            );
         }
 
         @Test
@@ -857,8 +975,10 @@ class XmlMappingTest {
             assertEquals(new BigDecimal("10.50"), leafValue("<v>10.50</v>", XmlValue::asDecimal));
             assertEquals(new BigDecimal("-12345.6789"), leafValue("<v>-12345.6789</v>", XmlValue::asDecimal));
             assertEquals(new BigDecimal("0"), leafValue("<v>0</v>", XmlValue::asDecimal));
-            assertEquals(new BigDecimal("12345678901234567890.5"),
-                    leafValue("<v>12345678901234567890.5</v>", XmlValue::asDecimal));
+            assertEquals(
+                    new BigDecimal("12345678901234567890.5"),
+                    leafValue("<v>12345678901234567890.5</v>", XmlValue::asDecimal)
+            );
             assertEquals(new BigDecimal("1e3"), leafValue("<v>1e3</v>", XmlValue::asDecimal));
             assertThrows(NumberFormatException.class, () -> leafValue("<v>abc</v>", XmlValue::asDecimal));
         }
@@ -867,8 +987,10 @@ class XmlMappingTest {
         void doublesParseAndEnumsMatchByConstantName() {
             assertEquals(-1.5, leafValue("<v>-1.5</v>", XmlValue::asDouble));
             assertEquals(Status.ACTIVE, leafValue("<v>ACTIVE</v>", v -> v.asEnum(Status.class)));
-            assertThrows(IllegalArgumentException.class,
-                    () -> leafValue("<v>NOPE</v>", v -> v.asEnum(Status.class)));
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> leafValue("<v>NOPE</v>", v -> v.asEnum(Status.class))
+            );
         }
 
         @Test
@@ -913,7 +1035,7 @@ class XmlMappingTest {
 
         @Test
         void instantsMatchInstantParseAcrossLayouts() {
-            for (final String iso : new String[] {
+            for (final String iso : new String[]{
                     "2026-01-15T10:30:00Z",
                     "2024-06-20T11:27:22-03:00",
                     "2024-06-20T11:27:22.123-03:00",
@@ -922,10 +1044,14 @@ class XmlMappingTest {
             }) {
                 assertEquals(Instant.parse(iso), leafValue("<v>" + iso + "</v>", XmlValue::asInstant), iso);
             }
-            assertThrows(DateTimeParseException.class,
-                    () -> leafValue("<v>not-a-date</v>", XmlValue::asInstant));
-            assertThrows(DateTimeParseException.class,
-                    () -> leafValue("<v>2024-06-31T10:00:00Z</v>", XmlValue::asInstant));
+            assertThrows(
+                    DateTimeParseException.class,
+                    () -> leafValue("<v>not-a-date</v>", XmlValue::asInstant)
+            );
+            assertThrows(
+                    DateTimeParseException.class,
+                    () -> leafValue("<v>2024-06-31T10:00:00Z</v>", XmlValue::asInstant)
+            );
         }
     }
 
@@ -935,49 +1061,65 @@ class XmlMappingTest {
 
         @Test
         void pathsMustBeAbsoluteAtTheRootAndRelativeInGroups() {
-            assertThrows(XmlException.class, () -> XmlMapping.builder(Object::new)
-                    .text("a/b", (d, v) -> {}));
-            assertThrows(XmlException.class, () -> XmlMapping.builder(Object::new)
-                    .group("/r/g", Object::new, (d, g) -> {})
-                    .text("/abs", (g, v) -> {}));
+            assertThrows(
+                    XmlException.class, () -> XmlMapping.builder(Object::new)
+                            .text("a/b", (d, v) -> {})
+            );
+            assertThrows(
+                    XmlException.class, () -> XmlMapping.builder(Object::new)
+                            .group("/r/g", Object::new, (d, g) -> {})
+                            .text("/abs", (g, v) -> {})
+            );
         }
 
         @Test
         void duplicateAndConflictingTargetsAreRejected() {
-            assertThrows(XmlException.class, () -> XmlMapping.builder(Object::new)
-                    .text("/a/b", (d, v) -> {})
-                    .text("/a/b", (d, v) -> {})
-                    .build(d -> d));
-            assertThrows(XmlException.class, () -> XmlMapping.builder(Object::new)
-                    .text("/a", (d, v) -> {})
-                    .text("/a/b", (d, v) -> {})
-                    .build(d -> d));
+            assertThrows(
+                    XmlException.class, () -> XmlMapping.builder(Object::new)
+                            .text("/a/b", (d, v) -> {})
+                            .text("/a/b", (d, v) -> {})
+                            .build(d -> d)
+            );
+            assertThrows(
+                    XmlException.class, () -> XmlMapping.builder(Object::new)
+                            .text("/a", (d, v) -> {})
+                            .text("/a/b", (d, v) -> {})
+                            .build(d -> d)
+            );
         }
 
         @Test
         void attributePathsRequireTheAtSign() {
-            assertThrows(XmlException.class, () -> XmlMapping.builder(Object::new)
-                    .attr("/a/b", (d, v) -> {}));
+            assertThrows(
+                    XmlException.class, () -> XmlMapping.builder(Object::new)
+                            .attr("/a/b", (d, v) -> {})
+            );
         }
 
         @Test
         void foreignPathsCannotCrossAGroup() {
-            assertThrows(XmlException.class, () -> XmlMapping.builder(Object::new)
-                    .group("/r/item", Object::new, (d, g) -> {})
-                    .endGroup()
-                    .text("/r/item/name", (d, v) -> {})
-                    .build(d -> d));
+            assertThrows(
+                    XmlException.class, () -> XmlMapping.builder(Object::new)
+                            .group("/r/item", Object::new, (d, g) -> {})
+                            .endGroup()
+                            .text("/r/item/name", (d, v) -> {})
+                            .build(d -> d)
+            );
         }
 
         @Test
         void requiredMustReferenceDeclaredNonGroupPaths() {
-            assertThrows(XmlException.class, () -> XmlMapping.builder(Object::new)
-                    .required("/never/declared"));
-            assertThrows(XmlException.class, () -> XmlMapping.builder(Object::new)
-                    .group("/r/g", Object::new, (d, g) -> {})
-                    .text("x", (g, v) -> {})
-                    .endGroup()
-                    .required("/r/g/x"));
+            assertThrows(
+                    XmlException.class, () -> XmlMapping.builder(Object::new)
+                            .required("/never/declared")
+            );
+            assertThrows(
+                    XmlException.class, () -> XmlMapping.builder(Object::new)
+                            .group("/r/g", Object::new, (d, g) -> {})
+                            .text("x", (g, v) -> {})
+                            .endGroup()
+                            .required("/r/g/x")
+            );
         }
 
         @Test

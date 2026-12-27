@@ -11,19 +11,20 @@
  */
 package io.github.robsonkades.fletch;
 
+import java.io.StringReader;
+import java.util.List;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamReader;
+
 import com.ctc.wstx.stax.WstxInputFactory;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import javax.xml.stream.XMLStreamConstants;
-import javax.xml.stream.XMLStreamReader;
-import java.io.StringReader;
-import java.util.List;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class CorpusBenchmarkTest {
-    @ParameterizedTest @EnumSource(CorpusBenchmark.Shape.class)
+    @ParameterizedTest
+    @EnumSource(CorpusBenchmark.Shape.class)
     void corpusMatchesWoodstoxAndBothExtractionStyles(final CorpusBenchmark.Shape shape) throws Exception {
         final WstxInputFactory factory = new WstxInputFactory();
         for (int fanout : new int[]{4, 16, 48}) {
@@ -38,16 +39,32 @@ class CorpusBenchmarkTest {
                     try {
                         final String context = shape + "/" + fanout + "/" + source + "/" + budget;
                         for (int v = 0; v < CorpusBenchmark.VARIANTS; v++) {
-                            assertEquals(corpus.expected[v], read(factory, corpus.documents[v], fanout), context + "/" + v);
+                            assertEquals(
+                                    corpus.expected[v],
+                                    read(factory, corpus.documents[v], fanout),
+                                    context + "/" + v
+                            );
                         }
                         for (int v = 0; v < CorpusBenchmark.VARIANTS * 2; v++) {
-                            assertEquals(corpus.expected[v % CorpusBenchmark.VARIANTS], corpus.mapping(), context + "/mapping/" + v);
+                            assertEquals(
+                                    corpus.expected[v % CorpusBenchmark.VARIANTS],
+                                    corpus.mapping(),
+                                    context + "/mapping/" + v
+                            );
                         }
                         for (int v = 0; v < CorpusBenchmark.VARIANTS * 2; v++) {
-                            assertEquals(corpus.expected[v % CorpusBenchmark.VARIANTS], corpus.cursor(), context + "/cursor/" + v);
+                            assertEquals(
+                                    corpus.expected[v % CorpusBenchmark.VARIANTS],
+                                    corpus.cursor(),
+                                    context + "/cursor/" + v
+                            );
                         }
                         for (int v = 0; v < CorpusBenchmark.VARIANTS * 2; v++) {
-                            assertEquals(corpus.expected[v % CorpusBenchmark.VARIANTS], corpus.mappingSession(), context + "/session/" + v);
+                            assertEquals(
+                                    corpus.expected[v % CorpusBenchmark.VARIANTS],
+                                    corpus.mappingSession(),
+                                    context + "/session/" + v
+                            );
                         }
                     } finally {
                         corpus.close();
@@ -57,7 +74,11 @@ class CorpusBenchmarkTest {
         }
     }
 
-    private static CorpusBenchmark.Result read(final WstxInputFactory factory, final String xml, final int count) throws Exception {
+    private static CorpusBenchmark.Result read(
+            final WstxInputFactory factory,
+            final String xml,
+            final int count
+    ) throws Exception {
         final XMLStreamReader reader = factory.createXMLStreamReader(new StringReader(xml));
         final String[] fields = new String[count];
         String id = null;
@@ -67,7 +88,9 @@ class CorpusBenchmarkTest {
                 final int event = reader.next();
                 if (event == XMLStreamConstants.START_ELEMENT) {
                     depth++;
-                    if (depth == 1) id = reader.getAttributeValue(null, "id");
+                    if (depth == 1) {
+                        id = reader.getAttributeValue(null, "id");
+                    }
                     if (depth == 2 && reader.getLocalName().startsWith("field")) {
                         final int index = Integer.parseInt(reader.getLocalName().substring(5));
                         fields[index] = reader.getElementText();

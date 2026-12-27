@@ -14,54 +14,58 @@
  * limitations under the License.
  */
 /**
- * Fletch — fast, declarative XML extraction over a single streaming pass.
+ * Extracts Java values from XML and checks complete XML documents.
  *
- * <p>The {@link io.github.robsonkades.fletch.Xml} facade offers two extraction
- * styles over the same engine — a pull-style cursor and a push-style mapping:
+ * <h2>Choosing an entry point</h2>
  * <ul>
- *   <li>{@link io.github.robsonkades.fletch.Xml} — static entry points that
- *       parse a {@code String}, {@code byte[]} or {@code InputStream};</li>
- *   <li>{@link io.github.robsonkades.fletch.XmlExtractor} — a lambda that maps
- *       one XML element to a typed value;</li>
- *   <li>{@link io.github.robsonkades.fletch.XmlCursor} — the order-tolerant
- *       navigation surface handed to extractors;</li>
- *   <li>{@link io.github.robsonkades.fletch.XmlMapping} — a compiled, declarative
- *       mapping that binds wanted paths into a draft (build via
- *       {@link io.github.robsonkades.fletch.Xml#mapping});</li>
- *   <li>{@link io.github.robsonkades.fletch.XmlMappingSession} — a reusable
- *       mapping session owned by one worker thread;</li>
- *   <li>{@link io.github.robsonkades.fletch.XmlBinding} and
- *       {@link io.github.robsonkades.fletch.XmlValue} — the per-path binding
- *       and the lazily-decoded value it receives, including built-in targets
- *       via {@code as(Class)} and custom text conversions via {@code convert(Function)};</li>
- *   <li>{@link io.github.robsonkades.fletch.XmlLimits} — immutable resource
- *       limits shared by both extraction styles;</li>
- *   <li>{@link io.github.robsonkades.fletch.XmlException} — parse, resource-limit
- *       and I/O failures; conversion exceptions retain their Java type.</li>
+ *   <li>Use an {@link io.github.robsonkades.fletch.XmlExtractor} to navigate
+ *       direct children with an {@link io.github.robsonkades.fletch.XmlCursor}.
+ *       The outer cursor starts before the root. Reading children out of order
+ *       replays saved byte ranges, so a document cursor buffers the entire input.</li>
+ *   <li>Use {@link io.github.robsonkades.fletch.Xml#mapping} to compile paths into
+ *       an {@link io.github.robsonkades.fletch.XmlMapping}. On streams, the mapping
+ *       can deliver records as their closing tags arrive. An
+ *       {@link io.github.robsonkades.fletch.XmlBinding} must read its
+ *       {@link io.github.robsonkades.fletch.XmlValue} during the callback.</li>
+ *   <li>Use {@link io.github.robsonkades.fletch.XmlMapping.Builder#element} to run
+ *       a cursor on each complete matching element within a mapping. To retain
+ *       the markup itself, use {@link io.github.robsonkades.fletch.Xml#elementXml()}
+ *       or {@link io.github.robsonkades.fletch.XmlMapping.Builder#elementXml}.</li>
  * </ul>
  *
- * <p>Typical usage:
- *
+ * <p>Both examples read the same two quantities in document order.
  * <pre>{@code
- * record Item(String sku, Integer qty) {}
- * record Order(String id, List<Item> items) {}
+ * String xml = "<order><item qty='2'/><item qty='5'/></order>";
+ * XmlExtractor<Integer> quantity = item -> item.attribute("qty", Integer.class);
+ * List<Integer> quantities = Xml.extract(xml,
+ *         doc -> doc.child("order", order -> order.children("item", quantity)));
  *
- * static final XmlExtractor<Item> ITEM = i -> new Item(
- *         i.value("sku", String.class),
- *         i.value("qty", Integer.class));
- *
- * static final XmlExtractor<Order> ORDER = o -> new Order(
- *         o.attribute("id", String.class),
- *         o.children("item", ITEM));
- *
- * Order order = Xml.extract(inputStream, doc -> doc.child("order", ORDER));
+ * XmlMapping<List<Integer>> mapping = Xml.mapping(ArrayList<Integer>::new)
+ *         .element("/order/item", quantity, List::add)
+ *         .build(List::copyOf);
+ * List<Integer> mapped = Xml.extract(xml, mapping);
  * }</pre>
  *
- * <p>Design constraints worth knowing before use: extraction is a
- * <em>single streaming pass</em> (reads tolerate children in any order,
- * buffering only what must be revisited), parsing is not namespace-aware
- * (elements match by raw tag name), and DTDs / external entities are disabled
- * (no XXE surface). See {@link io.github.robsonkades.fletch.XmlCursor} for the
- * detailed contract.
+ * <h2>Input and lifetime</h2>
+ * <p>{@link io.github.robsonkades.fletch.Xml} accepts text, byte arrays and
+ * caller-owned streams for extraction. Keep input bytes stable during the call
+ * and close streams yourself. Share a compiled mapping when its callbacks are
+ * safe to invoke concurrently. For a batch, open one
+ * {@link io.github.robsonkades.fletch.XmlMappingSession} per worker thread.
+ *
+ * <h2>Validation and limits</h2>
+ * <p>Extraction matches literal names, including prefixes, and checks only
+ * the content it scans. For a namespace-aware XML 1.0 check through the end of
+ * the document, call {@link io.github.robsonkades.fletch.Xml#validate(byte[])}.
+ * An optional {@link io.github.robsonkades.fletch.XmlNamespacePolicy} constrains
+ * the root and selected element names. Validation consumes its input, so keep
+ * the same bytes or reopen the source for a subsequent extraction.
+ *
+ * <p>Extraction uses {@link io.github.robsonkades.fletch.XmlLimits#defaults()}
+ * unless given explicit limits. Validation defaults to
+ * {@link io.github.robsonkades.fletch.XmlLimits#untrustedInput()}.
+ * Parsing, resource and input failures raise
+ * {@link io.github.robsonkades.fletch.XmlException}. Application callbacks
+ * and Java value parsers can throw their own exceptions.
  */
 package io.github.robsonkades.fletch;

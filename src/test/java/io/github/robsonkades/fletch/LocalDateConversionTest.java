@@ -10,15 +10,15 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
-
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -64,16 +64,21 @@ class LocalDateConversionTest {
     void decodedDatesAndExtendedChoicesWorkAcrossInputForms() {
         final String xml = "<r d=\"2024-02-&#50;9\"><v> <![CDATA[2024-]]>02-29 </v>"
                 + "<alt>+12026-09-18</alt></r>";
-        final XmlExtractor<List<LocalDate>> extractor = root -> root.child("r", c -> List.of(
-                c.value("v", LocalDate.class), c.firstOf(LocalDate.class, "missing", "alt"),
-                c.attribute("d", LocalDate.class)));
+        final XmlExtractor<List<LocalDate>> extractor = root -> root.child(
+                "r", c -> List.of(
+                        c.value("v", LocalDate.class), c.firstOf(LocalDate.class, "missing", "alt"),
+                        c.attribute("d", LocalDate.class)
+                )
+        );
         final XmlMapping<List<LocalDate>> mapping = Xml.mapping(() -> new LocalDate[3])
                 .text("/r/v", (d, v) -> d[0] = v.as(LocalDate.class))
                 .firstOf((d, v) -> d[1] = v.as(LocalDate.class), "/r/missing", "/r/alt")
                 .attr("/r@d", (d, v) -> d[2] = v.as(LocalDate.class))
                 .build(Arrays::asList);
-        final List<LocalDate> expected = List.of(LocalDate.of(2024, 2, 29),
-                LocalDate.of(12026, 9, 18), LocalDate.of(2024, 2, 29));
+        final List<LocalDate> expected = List.of(
+                LocalDate.of(2024, 2, 29),
+                LocalDate.of(12026, 9, 18), LocalDate.of(2024, 2, 29)
+        );
         for (final ValueConversionTest.Input input : ValueConversionTest.Input.values()) {
             assertEquals(expected, input.read(xml, extractor, mapping), input.name());
         }

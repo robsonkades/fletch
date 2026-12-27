@@ -21,77 +21,58 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Supplier;
 
 /**
- * Entry point for the declarative XML streaming extraction API.
+ * Extracts values from XML and validates complete documents.
  *
- * <p>Fletch reads XML in a single forward pass of its own byte-level
- * scanning engine and materialises exactly the values the caller asks for —
- * no DOM tree, no reflection, no binding annotations:
+ * <p>With an {@link XmlExtractor}, navigate from the document cursor to
+ * the root, then read its attributes and direct children in any order.
  *
  * <pre>{@code
  * record Book(String title, Integer year) {}
  *
- * static final XmlExtractor<Book> BOOK = book -> new Book(
+ * XmlExtractor<Book> readBook = book -> new Book(
  *         book.value("title", String.class),
  *         book.value("year", Integer.class));
- *
- * Book book = Xml.extract(xml, doc -> doc.child("book", BOOK));
+ * String xml = "<book><year>2026</year><title>Fletch</title></book>";
+ * Book book = Xml.extract(xml, doc -> doc.child("book", readBook));
  * }</pre>
  *
- * <p>When the extractor passed to an {@code extract} method is invoked, the
- * cursor is positioned <em>before</em> the document's root element, so the
- * first navigation call addresses the root itself ({@code doc.child("book",
- * ...)} in the example above). See {@link XmlCursor} for the full navigation
- * contract, including its order-tolerant reads.
+ * <p>For known paths, use {@link #mapping} to define an {@link XmlMapping}
+ * and pass it to {@link #extract(byte[], XmlMapping)} or a stream or string
+ * overload. Both APIs match raw names. For example, {@code soap:Body} includes
+ * the prefix, while an element in a default namespace needs only its local name.
  *
- * <p>The same engine also drives a declarative, push-style alternative: build
- * an {@link XmlMapping} with {@link #mapping} — declaring wanted values up front as
- * paths — and run it with {@link #extract(byte[], XmlMapping)}. Both styles are
- * order-independent single passes; the cursor reads by navigating, the mapping by
- * binding declared paths into a draft.
+ * <h2>Input and resource use</h2>
+ * <p>Encoded input supports UTF-8, US-ASCII, ISO-8859-1 and UTF-16.
+ * A Java string is already decoded, so its encoding declaration is ignored
+ * during extraction. Keep byte arrays unchanged for the duration of the call.
+ * Streams remain open even on failure.
  *
- * <h2>The engine</h2>
- * <p>Extraction runs on a fused byte-level scan: tokenizer, name matching
- * and value decoding execute in one loop over the document bytes, with no
- * per-event objects. Subtrees the extractor never asks about are crossed by
- * a balance-counting skip at SWAR scan speed, and a sibling scanned past on
- * the way to a later request is remembered as a byte span — four
- * {@code int}s — and re-scanned only if the extractor asks for it. When the
- * root extractor returns, reading stops: trailing content is never scanned.
- * <ul>
- *   <li><b>Name matching.</b> Parsing is not namespace-aware: elements are
- *       matched by their raw tag name. Documents using a default namespace —
- *       a common profile for fiscal documents such as the Brazilian NF-e —
- *       match by plain local name; for prefixed elements the prefix is part
- *       of the name (e.g. {@code "soap:Body"}).</li>
- *   <li><b>Security.</b> {@code <!DOCTYPE} is rejected at its first byte —
- *       there is no DTD processing and no XXE surface. Only the five
- *       predefined entities and numeric character references are decoded.</li>
- *   <li><b>Encodings.</b> UTF-8 and US-ASCII are scanned in place. ISO-8859-1
- *       (declared in the XML declaration) and UTF-16 (detected from the
- *       byte-order mark or a {@code 3C 00}/{@code 00 3C} prefix) are
- *       transcoded once; other encodings are rejected.</li>
- *   <li><b>Limits.</b> Selected text and attributes are capped at 16&nbsp;MiB
- *       of UTF-8 content bytes before entity decoding and trimming. Text and
- *       CDATA runs count together. Streaming start tags and anchored CDATA
- *       sections must also fit the 16&nbsp;MiB token window. A start tag may
- *       contain at most 1,024 attributes. Overloads accepting {@link XmlLimits}
- *       can lower these limits and add input-size, depth, element-count and
- *       name-length limits for an individual extraction.</li>
- *   <li><b>Well-formedness.</b> Elements the extractor traverses get their
- *       complete end tags verified and attribute syntax enforced. Selected
- *       values reject malformed UTF-8 and forbidden XML characters. Skipped
- *       subtree end tags are balance-checked by default; mappings can compare
- *       their names with {@code strictSkip()}. This is selective extraction,
- *       not whole-document XML validation.</li>
- * </ul>
+ * <p>A document cursor buffers a stream in full before invoking the extractor
+ * so it can revisit siblings. A mapping scans a sliding window and retains
+ * open element captures across refills. It can invoke bindings before a later
+ * read fails. See {@link XmlLimits#maxInputBytes()} for read-ahead and early
+ * exit, and {@link XmlLimits#maxFragmentBytes()} for the capture budget.
+ *
+ * <h2>Selective extraction and validation</h2>
+ * <p>Extraction uses {@link XmlLimits#defaults()} unless given explicit limits.
+ * The scanner rejects DTDs it encounters and decodes predefined entities and
+ * numeric character references in selected values. Skipped subtrees normally
+ * receive balance checks. {@link XmlMapping.Builder#strictSkip()} also checks
+ * their closing names. An extractor can return with content still unexamined.
+ *
+ * <p>Use {@link #validate(byte[], XmlLimits)} for namespace-aware checks
+ * through the end of the document. The overloads without explicit limits
+ * use {@link XmlLimits#untrustedInput()}. To check element namespace URIs,
+ * supply an {@link XmlNamespacePolicy}. Validation alone produces no mapped
+ * values and performs no schema or signature checks.
  *
  * <h2>Error contract</h2>
  * <p>Parse failures surface as {@link XmlException}. Diagnostic positions use
- * scanner byte offsets or SAX line and column numbers when available. I/O failures while reading an
+ * scanner byte offsets or SAX line and column numbers when available.
+ * I/O failures while reading an
  * {@link InputStream} preserve the underlying {@code IOException} as the
- * cause. Value conversion failures propagate from the conversion itself
- * (e.g. {@link NumberFormatException}), exactly as documented on
- * {@link XmlCursor#value}.
+ * cause. Exceptions raised by callbacks and value parsers, such as
+ * {@link NumberFormatException}, propagate unchanged.
  */
 public final class Xml {
 
@@ -110,6 +91,7 @@ public final class Xml {
      *
      * @param xml encoded document bytes
      * @throws XmlException if validation fails
+     * @throws NullPointerException if xml is null
      */
     public static void validate(final byte[] xml) {
         validate(xml, XmlLimits.untrustedInput());
@@ -120,6 +102,7 @@ public final class Xml {
      *
      * @param input caller-owned stream, left open
      * @throws XmlException if validation or reading fails
+     * @throws NullPointerException if input is null
      */
     public static void validate(final InputStream input) {
         validate(input, XmlLimits.untrustedInput());
@@ -142,7 +125,7 @@ public final class Xml {
 
     /**
      * Checks a document through EOF using the same policy as {@link #validate(byte[], XmlLimits)}.
-     * UTF-8 and US-ASCII stream through a scan window. Legacy encodings are buffered for transcoding.
+     * All supported encodings stream through a scan window.
      *
      * @param input  caller-owned stream, consumed on success and left open
      * @param limits resource limits for this document
@@ -160,6 +143,7 @@ public final class Xml {
      * @param limits resource limits for this document
      * @param policy expected root and protected element names
      * @throws XmlException if validation fails
+     * @throws NullPointerException if any argument is null
      */
     public static void validate(final byte[] xml, final XmlLimits limits, final XmlNamespacePolicy policy) {
         new XmlValidator(limits, Objects.requireNonNull(policy, "policy")).validate(Objects.requireNonNull(xml, "xml"));
@@ -173,14 +157,25 @@ public final class Xml {
      * @param limits resource limits for this document
      * @param policy expected root and protected element names
      * @throws XmlException if validation or reading fails
+     * @throws NullPointerException if any argument is null
      */
     public static void validate(final InputStream input, final XmlLimits limits, final XmlNamespacePolicy policy) {
-        new XmlValidator(limits, Objects.requireNonNull(policy, "policy")).validate(Objects.requireNonNull(input, "input"));
+        new XmlValidator(limits, Objects.requireNonNull(policy, "policy")).validate(Objects.requireNonNull(
+                input,
+                "input"
+        ));
     }
 
     /**
-     * Selects a complete element as a literal XML String. Use with child or
-     * children, or pass directly to extract to capture the document element.
+     * Selects a complete element as a literal XML string. Pass the extractor
+     * to {@link XmlCursor#child} or {@link XmlCursor#children} to capture
+     * subtrees, or directly to {@code extract} to capture the document element.
+     * Each result includes its tags and counts against {@link XmlLimits#maxFragmentBytes()}.
+     *
+     * <pre>{@code
+     * String root = Xml.extract("<?xml version='1.0'?><r><a/></r>", Xml.elementXml());
+     * // root is "<r><a/></r>"
+     * }</pre>
      *
      * @return a reusable extractor for {@link XmlCursor#elementXml()}
      */
@@ -204,6 +199,7 @@ public final class Xml {
      * @return whatever the extractor returns (possibly {@code null})
      * @throws XmlException if scanned content is malformed, a limit is exceeded, or an I/O error
      *                      occurs while reading
+     * @throws NullPointerException if either argument is null
      */
     public static <T> T extract(final InputStream input, final XmlExtractor<T> extractor) {
         return extract(input, XmlLimits.defaults(), extractor);
@@ -247,6 +243,7 @@ public final class Xml {
      *                  before the document's root element
      * @return whatever the extractor returns (possibly {@code null})
      * @throws XmlException if scanned content is malformed or a resource limit is exceeded
+     * @throws NullPointerException if either argument is null
      */
     public static <T> T extract(final String xml, final XmlExtractor<T> extractor) {
         return extract(xml, XmlLimits.defaults(), extractor);
@@ -279,9 +276,7 @@ public final class Xml {
     /**
      * Extracts a typed result from a raw XML byte array in a single forward
      * pass. Encoding is auto-detected from the byte-order mark or the XML
-     * declaration; UTF-8 documents are scanned in place with zero copying,
-     * making this the fastest overload when the document is already in
-     * memory.
+     * declaration. UTF-8 documents are scanned in place.
      *
      * @param <T>       the result type produced by the extractor
      * @param bytes     the encoded XML document
@@ -289,6 +284,7 @@ public final class Xml {
      *                  before the document's root element
      * @return whatever the extractor returns (possibly {@code null})
      * @throws XmlException if scanned content is malformed or a resource limit is exceeded
+     * @throws NullPointerException if either argument is null
      */
     public static <T> T extract(final byte[] bytes, final XmlExtractor<T> extractor) {
         return extract(bytes, XmlLimits.defaults(), extractor);
@@ -328,6 +324,7 @@ public final class Xml {
      * @param <D>           the draft type accumulated while reading a document
      * @param draftSupplier creates one fresh draft per extracted document
      * @return a builder to declare paths on
+     * @throws NullPointerException if draftSupplier is null
      */
     public static <D> XmlMapping.Builder<D> mapping(final Supplier<D> draftSupplier) {
         return XmlMapping.builder(draftSupplier);
@@ -341,8 +338,9 @@ public final class Xml {
      * @param <T>     the result type produced by the mapping's finisher
      * @param bytes   the encoded XML document
      * @param mapping the compiled extraction mapping
-     * @return the finisher's result
+     * @return the finisher's result, possibly {@code null}
      * @throws XmlException if scanned content is malformed or a resource limit is exceeded
+     * @throws NullPointerException if either argument is null
      */
     public static <T> T extract(final byte[] bytes, final XmlMapping<T> mapping) {
         return extract(bytes, XmlLimits.defaults(), mapping);
@@ -355,8 +353,8 @@ public final class Xml {
      * @param <T>     result type
      * @param bytes   encoded XML document
      * @param limits  immutable resource limits
-     * @param mapping compiled mapping, reusable across threads
-     * @return the mapping finisher's result
+     * @param mapping compiled mapping with callbacks suitable for the calling thread
+     * @return the mapping finisher's result, possibly {@code null}
      * @throws XmlException         if a limit is exceeded or scanned content is malformed
      * @throws NullPointerException if any argument is null
      */
@@ -374,8 +372,9 @@ public final class Xml {
      * @param <T>     the result type produced by the mapping's finisher
      * @param xml     the XML document text
      * @param mapping the compiled extraction mapping
-     * @return the finisher's result
+     * @return the finisher's result, possibly {@code null}
      * @throws XmlException if scanned content is malformed or a resource limit is exceeded
+     * @throws NullPointerException if either argument is null
      */
     public static <T> T extract(final String xml, final XmlMapping<T> mapping) {
         return extract(xml, XmlLimits.defaults(), mapping);
@@ -388,8 +387,8 @@ public final class Xml {
      * @param <T>     result type
      * @param xml     XML text
      * @param limits  immutable resource limits
-     * @param mapping compiled mapping, reusable across threads
-     * @return the mapping finisher's result
+     * @param mapping compiled mapping with callbacks suitable for the calling thread
+     * @return the mapping finisher's result, possibly {@code null}
      * @throws XmlException         if a limit is exceeded or scanned content is malformed
      * @throws NullPointerException if any argument is null
      */
@@ -401,33 +400,32 @@ public final class Xml {
 
     /**
      * Runs a compiled {@link XmlMapping} against an XML {@link InputStream}.
-     * A UTF-8 or US-ASCII stream is processed through the mapping's sliding
-     * window. ISO-8859-1 and UTF-16 streams are read
-     * fully and transcoded first, as their scan is not incremental. The stream
-     * is <em>not</em> closed — lifecycle stays with the caller.
+     * All supported encodings use a sliding window. Bindings can run before
+     * a subsequent input error. The caller owns and closes the stream.
+     * See {@link XmlLimits#maxInputBytes()} for early exit and read-ahead.
      *
      * @param <T>     the result type produced by the mapping's finisher
-     * @param input   the stream to read; consumed but not closed
+     * @param input   caller-owned stream, possibly read only in part
      * @param mapping the compiled extraction mapping
-     * @return the finisher's result
+     * @return the finisher's result, possibly {@code null}
      * @throws XmlException if scanned content is malformed, a limit is exceeded, or an I/O error
      *                      occurs while reading
+     * @throws NullPointerException if either argument is null
      */
     public static <T> T extract(final InputStream input, final XmlMapping<T> mapping) {
         return extract(input, XmlLimits.defaults(), mapping);
     }
 
     /**
-     * Runs a mapping with explicit limits. UTF-8 streams use a sliding window;
-     * legacy encodings are buffered in full. See {@link XmlLimits#maxInputBytes()}
+     * Runs a mapping with explicit limits. See {@link XmlLimits#maxInputBytes()}
      * for the input budget, read-ahead and early-exit contract. The stream is
      * never closed here.
      *
      * @param <T>     result type
      * @param input   encoded XML stream
      * @param limits  immutable resource limits
-     * @param mapping compiled mapping, reusable across threads
-     * @return the mapping finisher's result
+     * @param mapping compiled mapping with callbacks suitable for the calling thread
+     * @return the mapping finisher's result, possibly {@code null}
      * @throws XmlException         if a limit is exceeded, scanned content is malformed or reading fails
      * @throws NullPointerException if any argument is null
      */

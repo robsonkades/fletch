@@ -1,12 +1,17 @@
 package demo;
 
 import demo.generated.NfeCode;
+
 import io.github.robsonkades.fletch.Xml;
 import io.github.robsonkades.fletch.XmlMapping;
+
 import org.openjdk.jmh.annotations.*;
+
 import java.util.concurrent.TimeUnit;
 
-/** One fixture per trial: original NF-e or its explicitly synthetic 50-item expansion. */
+/**
+ * One fixture per trial: original NF-e or its explicitly synthetic 50-item expansion.
+ */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)
@@ -33,8 +38,12 @@ public class NfeCodegenBenchmark {
     }
 
     @Benchmark
-    public NfeDefinition.Nfe dynamic() { return Xml.extract(document, dynamic); }
+    public NfeDefinition.Nfe dynamic() {
+        return Xml.extract(document, dynamic);
+    }
 
     @Benchmark
-    public NfeDefinition.Nfe generated() { return Xml.extract(document, generated); }
+    public NfeDefinition.Nfe generated() {
+        return Xml.extract(document, generated);
+    }
 }

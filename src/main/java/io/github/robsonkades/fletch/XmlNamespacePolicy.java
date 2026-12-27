@@ -15,13 +15,27 @@
  */
 package io.github.robsonkades.fletch;
 
-import javax.xml.namespace.QName;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import javax.xml.namespace.QName;
 
 /**
- * Expected document element and namespace bindings for selected element names. Immutable and reusable.
+ * Constrains the expanded names of the root and selected descendants during
+ * {@link Xml#validate(byte[], XmlLimits, XmlNamespacePolicy) validation}.
+ * Instances are immutable and reusable. The policy compares namespace URIs
+ * and local names. It leaves prefix-sensitive extraction paths unchanged.
+ *
+ * <pre>{@code
+ * XmlNamespacePolicy policy = XmlNamespacePolicy.of(
+ *         new QName("urn:shop", "order"), new QName("urn:shop", "item"));
+ * byte[] xml = "<order xmlns='urn:shop'><item/></order>".getBytes(StandardCharsets.UTF_8);
+ * Xml.validate(xml, XmlLimits.untrustedInput(), policy);
+ * }</pre>
+ *
+ * <p>A mismatch raises {@link XmlException} with reason
+ * {@link XmlException.Reason#NAMESPACE_MISMATCH}. The policy does not check
+ * element order, cardinality or attribute values.
  */
 public final class XmlNamespacePolicy {
     private final String rootName;
@@ -30,7 +44,9 @@ public final class XmlNamespacePolicy {
     private XmlNamespacePolicy(final QName root, final QName[] elements) {
         final Map<String, String> expected = new HashMap<>();
         register(expected, root);
-        for (QName element : elements) register(expected, element);
+        for (QName element : elements) {
+            register(expected, element);
+        }
         rootName = root.getLocalPart();
         namespaces = Map.copyOf(expected);
     }
@@ -64,8 +80,18 @@ public final class XmlNamespacePolicy {
         }
     }
 
+    /**
+     * Checks the expanded name delivered by the namespace-aware reader.
+     *
+     * @param root  whether this is the document element
+     * @param uri   namespace URI, empty for an unqualified element
+     * @param local unprefixed local name
+     * @return whether the name meets the root constraint and any registered URI constraint
+     */
     boolean accepts(final boolean root, final String uri, final String local) {
-        if (root && !rootName.equals(local)) return false;
+        if (root && !rootName.equals(local)) {
+            return false;
+        }
         final String expected = namespaces.get(local);
         return expected == null || expected.equals(uri);
     }

@@ -10,11 +10,6 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
-
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -29,7 +24,14 @@ import java.time.format.DateTimeParseException;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class AdditionalTypeConverterTest {
     static Stream<Arguments> values() {
@@ -43,43 +45,60 @@ class AdditionalTypeConverterTest {
                 Arguments.of("0x1.8p1", Float.class, 3.0f),
                 Arguments.of("NaN", Float.class, Float.NaN),
                 Arguments.of("Infinity", Float.class, Float.POSITIVE_INFINITY),
-                Arguments.of("9999999999999999999999999999999999999999999", BigInteger.class,
-                        new BigInteger("9999999999999999999999999999999999999999999")),
-                Arguments.of("-123456789012345678901234567890", BigInteger.class,
-                        new BigInteger("-123456789012345678901234567890")),
+                Arguments.of(
+                        "9999999999999999999999999999999999999999999", BigInteger.class,
+                        new BigInteger("9999999999999999999999999999999999999999999")
+                ),
+                Arguments.of(
+                        "-123456789012345678901234567890", BigInteger.class,
+                        new BigInteger("-123456789012345678901234567890")
+                ),
                 Arguments.of("é", Character.class, 'é'),
                 Arguments.of("X", char.class, 'X'),
                 Arguments.of("2024-02-29", LocalDate.class, LocalDate.of(2024, 2, 29)),
                 Arguments.of("23:59:59.123456789", LocalTime.class, LocalTime.of(23, 59, 59, 123456789)),
-                Arguments.of("2026-09-18T12:34:56", LocalDateTime.class,
-                        LocalDateTime.of(2026, 9, 18, 12, 34, 56)),
+                Arguments.of(
+                        "2026-09-18T12:34:56", LocalDateTime.class,
+                        LocalDateTime.of(2026, 9, 18, 12, 34, 56)
+                ),
                 Arguments.of("12:34:56-03:00", OffsetTime.class, OffsetTime.parse("12:34:56-03:00")),
-                Arguments.of("2026-09-18T12:34:56+05:30", OffsetDateTime.class,
-                        OffsetDateTime.parse("2026-09-18T12:34:56+05:30")),
-                Arguments.of("2026-09-18T12:34:56+01:00[Europe/Paris]", ZonedDateTime.class,
-                        ZonedDateTime.parse("2026-09-18T12:34:56+01:00[Europe/Paris]")),
+                Arguments.of(
+                        "2026-09-18T12:34:56+05:30", OffsetDateTime.class,
+                        OffsetDateTime.parse("2026-09-18T12:34:56+05:30")
+                ),
+                Arguments.of(
+                        "2026-09-18T12:34:56+01:00[Europe/Paris]", ZonedDateTime.class,
+                        ZonedDateTime.parse("2026-09-18T12:34:56+01:00[Europe/Paris]")
+                ),
                 Arguments.of("PT25H0.5S", Duration.class, Duration.ofHours(25).plusMillis(500)),
                 Arguments.of("P1Y2M3D", Period.class, Period.of(1, 2, 3)),
-                Arguments.of("123E4567-E89B-12D3-A456-426614174000", UUID.class,
-                        UUID.fromString("123e4567-e89b-12d3-a456-426614174000")),
+                Arguments.of(
+                        "123E4567-E89B-12D3-A456-426614174000", UUID.class,
+                        UUID.fromString("123e4567-e89b-12d3-a456-426614174000")
+                ),
                 Arguments.of("123", int.class, 123),
                 Arguments.of("9223372036854775807", long.class, Long.MAX_VALUE),
                 Arguments.of("1.5", double.class, 1.5),
-                Arguments.of("TRUE", boolean.class, true));
+                Arguments.of("TRUE", boolean.class, true)
+        );
     }
 
     @ParameterizedTest
     @MethodSource("values")
-    void additionalTargetsReadOnlyTheRequestedByteSpan(final String text, final Class<?> type,
-                                                       final Object expected) {
+    void additionalTargetsReadOnlyTheRequestedByteSpan(
+            final String text, final Class<?> type,
+            final Object expected
+    ) {
         final byte[] bytes = ("77" + text + "77").getBytes(StandardCharsets.UTF_8);
         assertEquals(expected, TypeConverter.convert(bytes, 2, bytes.length - 2, type));
     }
 
     @ParameterizedTest
     @MethodSource("values")
-    void emptySpansStayNullEvenForPrimitiveTokens(final String text, final Class<?> type,
-                                                 final Object expected) {
+    void emptySpansStayNullEvenForPrimitiveTokens(
+            final String text, final Class<?> type,
+            final Object expected
+    ) {
         assertNull(TypeConverter.convert(new byte[0], 0, 0, type));
     }
 
@@ -107,7 +126,8 @@ class AdditionalTypeConverterTest {
                 Arguments.of("not-a-zone", ZonedDateTime.class, DateTimeParseException.class),
                 Arguments.of("P1M", Duration.class, DateTimeParseException.class),
                 Arguments.of("PT1H", Period.class, DateTimeParseException.class),
-                Arguments.of("not-a-uuid", UUID.class, IllegalArgumentException.class));
+                Arguments.of("not-a-uuid", UUID.class, IllegalArgumentException.class)
+        );
     }
 
     @ParameterizedTest
@@ -120,7 +140,9 @@ class AdditionalTypeConverterTest {
 
     @Test
     void nullIsNotAValidTargetForANonEmptyValue() {
-        assertThrows(NullPointerException.class,
-                () -> TypeConverter.convert(new byte[] {'1'}, 0, 1, null));
+        assertThrows(
+                NullPointerException.class,
+                () -> TypeConverter.convert(new byte[]{'1'}, 0, 1, null)
+        );
     }
 }

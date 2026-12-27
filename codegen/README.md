@@ -1,26 +1,54 @@
-# Build-time mapping codegen (experimental)
+[Fletch](../README.md) / Code generation
 
-The [project guide](../README.md#optional-code-generation) describes the public
-mapping API. This guide covers the optional generator's build integration.
+# Generate lookup code for a mapping
 
-Codegen specializes element transitions and attribute lookup for a mapping defined
-with the existing DSL. It emits ordinary Java 17 source in your application's
-package. The scanner, validation, value conversion, callbacks, groups, limits and
-sessions continue to use the Fletch engine.
+**Experimental · Java 17+ · built from source**
 
-The generator is built from source and is not published by the core's release
-workflow. Commands run from the repository root. Build the core, generator and
-executable example together:
+Fletch can turn the element and attribute lookups of an existing
+[`XmlMapping`](../docs/mappings.md) into Java source. Your application keeps
+its draft suppliers, bindings, group commits and finisher. The core still
+handles scanning, conversion, validation, limits and sessions.
+
+The release workflow publishes the core. Build the generator and consumer
+from the same checkout and keep their versions aligned. These commands run
+from the repository root with Maven and a JDK 17 or later.
+
+## Run the example
 
 ```sh
-mvn -B -ntp -f codegen/pom.xml verify '-Dgpg.skip=true'
+mvn -B -ntp -f codegen/pom.xml compile
 ```
 
-## Define, generate, compile
+The [example POM](example/pom.xml) compiles the factories, runs
+[`XmlCodegen`](generator/src/main/java/io/github/robsonkades/fletch/XmlCodegen.java)
+and compiles the generated classes together with [`demo.Main`](example/src/main/java/demo/Main.java).
+You can now run the consumer with only the core and example classes.
 
-Put the mapping in a public, static, no-argument factory returning `XmlMapping<T>`.
-The factory and its dependencies must compile without referring to generated code.
-For example, [Definitions.java](example/src/main/java/demo/Definitions.java) declares:
+**PowerShell on Windows**
+
+```powershell
+java --limit-modules java.base -cp 'target/classes;codegen/example/target/classes' demo.Main
+```
+
+**Bash on Linux or macOS**
+
+```sh
+java --limit-modules java.base -cp 'target/classes:codegen/example/target/classes' demo.Main
+```
+
+```text
+Order[id=42, total=12.30]
+```
+
+The example checks pooled extraction and a dedicated session before printing
+the result. This extraction path needs neither the generator nor a compiler
+at runtime. Include `java.xml` if your application also calls `Xml.validate`.
+
+## Define the mapping
+
+Put a public static no-argument factory on a public class. It must return
+`XmlMapping<T>` and compile independently of generated classes. For example,
+this method belongs to [`demo.Definitions`](example/src/main/java/demo/Definitions.java).
 
 ```java
 public static XmlMapping<Order> order() {
@@ -31,46 +59,51 @@ public static XmlMapping<Order> order() {
 }
 ```
 
-The generator's command-line arguments are:
+The factory executes application code at build time. Only run trusted
+factories. Keep layout decisions independent of the clock, environment and
+external services. The generator inspects the definition without invoking
+the extraction callbacks.
 
-```text
-io.github.robsonkades.fletch.XmlCodegen <public.Factory#method> <package.GeneratedClass> <source-root>
-```
+## Generate and compile
 
-After the reactor build, this PowerShell command reproduces the example's source:
+The command accepts three arguments in order.
+
+| Argument | Example | Contract |
+| --- | --- | --- |
+| Factory | `demo.Definitions#order` | Fully qualified class and no-argument method, separated by `#` |
+| Output class | `demo.generated.OrderCode` | Qualified Java 17 class name in an application package, outside `java.*` and the core package |
+| Source root | `codegen/example/target/generated-sources/fletch` | Build-controlled directory where the generator creates the package path |
+
+The Maven example performs these steps automatically. To reproduce generation
+manually after `compile`, run the command for your platform.
 
 ```powershell
-java -cp 'target/fletch-1.4.1.jar;codegen/generator/target/fletch-codegen-1.4.1.jar;codegen/example/target/classes' `
-  io.github.robsonkades.fletch.XmlCodegen 'demo.Definitions#order' `
-  demo.generated.OrderCode codegen/example/target/generated-sources/fletch
+java -cp 'target/classes;codegen/generator/target/classes;codegen/example/target/classes' io.github.robsonkades.fletch.XmlCodegen 'demo.Definitions#order' demo.generated.OrderCode codegen/example/target/generated-sources/fletch
 ```
-
-Use `:` instead of `;` as the classpath separator on Linux/macOS. The build tool
-requires a JDK; the generated application's runtime does not require a compiler.
-If the local POM version has changed, substitute it in jar names. The equivalent
-Bash command on Linux/macOS is:
 
 ```sh
-java -cp 'target/fletch-1.4.1.jar:codegen/generator/target/fletch-codegen-1.4.1.jar:codegen/example/target/classes' \
-  io.github.robsonkades.fletch.XmlCodegen 'demo.Definitions#order' \
-  demo.generated.OrderCode codegen/example/target/generated-sources/fletch
+java -cp 'target/classes:codegen/generator/target/classes:codegen/example/target/classes' io.github.robsonkades.fletch.XmlCodegen 'demo.Definitions#order' demo.generated.OrderCode codegen/example/target/generated-sources/fletch
 ```
 
-The [example POM](example/pom.xml) automates three steps in this order:
+Look for `demo/generated/OrderCode.java` beneath the source root. Identical
+output leaves the file untouched. The generator replaces a changed file
+only if it bears its generated header. Keep the output root and its ancestors,
+including symlink destinations, under trusted build control.
 
-1. Compile `Definitions.java` and `NfeDefinition.java` during `generate-sources`.
-2. Run `XmlCodegen` with `exec-maven-plugin`, adding the generated-source directory.
-3. Compile the application and generated sources in the normal `compile` phase.
+For a Maven application, follow the order in the [example build](example/pom.xml).
 
-For an application with multiple factory source files, adjust the compiler includes
-or put those definitions in a separate module built first. Keep generation before
-the application compilation, and keep the factory independent of generated classes.
-The generator dependency has `provided` scope in the example; it is only a build tool.
+1. Compile factory sources and their dependencies before generation. The
+   example uses a compiler execution during `generate-sources` for
+   `Definitions.java` and `NfeDefinition.java`. A separate module also works.
+2. Put the generator on the build classpath. The example uses `provided` scope
+   and runs `exec-maven-plugin` once per output class during `generate-sources`.
+3. Register the generated source directory and compile the application and
+   generated classes together. Keep hand-written code outside this directory.
 
 ## Use the generated mapping
 
-Create and retain the generated mapping once. This complete `GeneratedExample.java`
-uses the definition and generated class from the built example module:
+After [building the example](#run-the-example), save `GeneratedExample.java`
+in the repository root.
 
 ```java
 import demo.Definitions;
@@ -89,78 +122,70 @@ public class GeneratedExample {
 }
 ```
 
-`ORDER.openSession()` and `ORDER.openSession(limits)` work as usual. Mappings can be
-shared when their callbacks are safe for concurrent calls on separate drafts;
-sessions belong to the thread that creates them.
-
-Run the compiled example with only the core and consumer jars (PowerShell):
+Run the source file with the compiled example and core on the classpath.
 
 ```powershell
-java --limit-modules java.base `
-  -cp 'target/fletch-1.4.1.jar;codegen/example/target/fletch-codegen-example-1.4.1.jar' demo.Main
+java -cp 'target/classes;codegen/example/target/classes' GeneratedExample.java
 ```
 
-Expected output: `Order[id=42, total=12.30]`. This command also verifies that the
-application runs without the generator or the `java.compiler` module.
+```sh
+java -cp 'target/classes:codegen/example/target/classes' GeneratedExample.java
+```
+
+This prints `Order[id=42, total=12.30]`. Create the mapping once and share it
+when callbacks are safe for concurrent calls on separate drafts. A
+[session](../docs/mappings.md#reusable-sessions) belongs to its creating thread.
 
 ## Generation contract
 
-- Generation is deterministic for the same mapping layout and qualified class name.
-  Identical output leaves the file unchanged; different output replaces only a file
-  carrying the generator's header. Generated files live under `target/` in the example.
-- The factory executes application code during the build. Keep its layout deterministic
-  and independent of environment variables, external services and time. Extraction
-  callbacks and draft suppliers are retained, not executed by the generator.
-- Run only trusted factories. Keep the output root and its ancestor directories under
-  the build principal's control, with write access limited to trusted maintainers;
-  this includes directories reached through symbolic links.
-- Associating the generated program checks a SHA-256 layout fingerprint once and
-  creates a mapping with its own pool. A stale or incompatible layout throws
-  `IllegalArgumentException` with a request to regenerate. Callback captures and options
-  that do not change lookup layout retain the supplied definition's behavior.
-- Matching checks the entire name after the hash check, including bytes beyond the
-  scanner's hash prefix. Hash collisions do not make different names equivalent.
-- `XmlMappingCode` is an experimental generator protocol, not an application plugin
-  API. Use matching core/generator versions and regenerate when upgrading. The supported
-  build uses the classpath; JPMS integration has not been validated.
-- Prototype bounds: at most 1,024 states, 256 names in each transition/attribute slice,
-  and 1 MiB of name bytes. Existing DSL bounds, including 64 bindings, still apply.
-
-This phase does not generate direct field writes, remove callback dispatch or replace
-the parser. The DSL still constructs mapping tables at startup; generated name bytes
-and classes add footprint. No startup, memory or universal throughput gain is promised.
+- At setup, `OrderCode.mapping(definition)` checks a SHA-256 fingerprint of
+  the lookup layout. The returned mapping has its own pool. Callback captures
+  remain those of the supplied definition. A stale layout raises
+  `IllegalArgumentException`. Regenerate after changing paths or versions.
+- A name match checks the entire byte sequence after the hash, including
+  bytes beyond the sampled prefix. Mapping tables are still constructed.
+  Generated classes and packed names add to the application footprint.
+- The prototype accepts up to 1,024 states including the document state,
+  256 child transitions and 256 attribute entries per state, and 1 MiB of
+  encoded names. The [64-field mapping limit](../docs/mappings.md#paths-and-binding-rules)
+  applies independently.
+- `XmlMappingCode` is the generator protocol. Use matching core and generator
+  builds on the classpath. JPMS integration has not been validated.
 
 ## Verification
 
-The reactor runs the core suite, compilation/differential tests for generated code
-and executable example tests on Java 17/21/25 in CI. Coverage includes hash collisions,
-shuffled fields, groups, encodings, malformed input, limits, session recovery/ownership
-and concurrent use.
+```sh
+mvn -B -ntp -f codegen/pom.xml verify '-Dgpg.skip=true'
+```
+
+The reactor compiles generated code and compares it with the corresponding
+mapping. Tests cover name collisions, field order, groups, encoding, malformed
+input, limits, session recovery and concurrent use. The example's
+[fixture check](example/src/test/java/demo/NfeCodegenTest.java) also verifies
+the exact bytes of the repository NF-e file. See [verification help](../CONTRIBUTING.md#verification).
 
 ## Benchmarks
 
-Build the optional JMH harness:
-
 ```sh
 mvn -B -ntp -f codegen/pom.xml -Pbenchmarks package '-DskipTests' '-Dgpg.skip=true'
+java -jar codegen/example/target/benchmarks.jar -l
+```
+
+Compare generated and dynamic lookups on 16 rotating, shuffled documents.
+Choose `ELEMENTS_4`, `ELEMENTS_48` or `ATTRIBUTES_48`.
+
+```sh
 java -jar codegen/example/target/benchmarks.jar 'demo.CodegenBenchmark.*' -p scenario=ATTRIBUTES_48 -wi 3 -i 5 -w 1s -r 1s -f 2 -t 1 -prof gc -rf json -rff codegen/example/target/lookup-results.json
 ```
 
-Fixtures rotate 16 prebuilt documents with shuffled fields and different values. Both
-variants return and validate the complete result. Generation and compilation happen
-before JMH, and the generator is excluded from the benchmark jar.
-
-The example also includes a [NF-e mapping](example/src/main/java/demo/NfeDefinition.java)
-with dates, decimals, alternative fields and repeated item groups. Its benchmark
-uses the existing repository XML unchanged for one item and a synthetic expansion
-for 50 items. An independent DOM oracle verifies the complete output before timing;
-DOM is not needed by the generated application's runtime.
+The [NF-e mapping](example/src/main/java/demo/NfeDefinition.java) combines
+dates, decimals, alternative fields and repeated product lines. It uses the
+repository fixture for one item and a synthetic expansion for 50. A separate
+DOM reader checks the complete result before timing.
 
 ```sh
 java -jar codegen/example/target/benchmarks.jar 'demo.NfeCodegenBenchmark.*' -p items=1,50 -wi 3 -i 5 -w 1s -r 1s -f 2 -t 1 -prof gc -rf json -rff codegen/example/target/nfe-results.json
 ```
 
-Select scenarios that represent your mapping and retain raw outputs for every
-comparison. Follow the project's [measurement guidance](../README.md#performance-and-benchmarks)
-for independent forks, warmup, uncertainty and allocation. The included workloads
-do not establish a general reason to prefer generated mappings.
+The benchmark JAR excludes the generator. Compare equivalent results and
+measure allocation as well as throughput. See [benchmark methodology](../docs/benchmarks.md#interpret-a-comparison).

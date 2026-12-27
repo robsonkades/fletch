@@ -15,14 +15,14 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -36,11 +36,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class XmlTest {
 
-    record Book(String title, Integer year) {}
+    record Book(String title, Integer year) {
+    }
 
     static final XmlExtractor<Book> BOOK = book -> new Book(
             book.value("title", String.class),
-            book.value("year", Integer.class));
+            book.value("year", Integer.class)
+    );
 
     static final String BOOK_XML = "<book><title>Dune</title><year>1965</year></book>";
 
@@ -172,33 +174,43 @@ class XmlTest {
         void malformedXmlThrowsXmlException() {
             String mismatchedTags = "<book><title>Dune</book>";
 
-            assertThrows(XmlException.class,
-                    () -> Xml.extract(mismatchedTags, doc -> doc.child("book", BOOK)));
+            assertThrows(
+                    XmlException.class,
+                    () -> Xml.extract(mismatchedTags, doc -> doc.child("book", BOOK))
+            );
         }
 
         @Test
         void truncatedDocumentThrowsXmlException() {
             String truncated = "<book><title>Du";
 
-            assertThrows(XmlException.class,
-                    () -> Xml.extract(truncated, doc -> doc.child("book", BOOK)));
+            assertThrows(
+                    XmlException.class,
+                    () -> Xml.extract(truncated, doc -> doc.child("book", BOOK))
+            );
         }
 
         @Test
         void undeclaredEntityThrowsXmlException() {
             String xml = "<a><b>foo &nope; bar</b></a>";
 
-            assertThrows(XmlException.class,
-                    () -> Xml.extract(xml, doc -> doc.child("a", a -> a.value("b", String.class))));
+            assertThrows(
+                    XmlException.class,
+                    () -> Xml.extract(xml, doc -> doc.child("a", a -> a.value("b", String.class)))
+            );
         }
 
         @Test
         void parseErrorsReportTheByteOffset() {
-            XmlException e = assertThrows(XmlException.class,
-                    () -> Xml.extract("<book>", doc -> doc.child("book", BOOK)));
+            XmlException e = assertThrows(
+                    XmlException.class,
+                    () -> Xml.extract("<book>", doc -> doc.child("book", BOOK))
+            );
 
-            assertTrue(e.getMessage().contains("byte offset"),
-                    "parse failures must carry the source position");
+            assertTrue(
+                    e.getMessage().contains("byte offset"),
+                    "parse failures must carry the source position"
+            );
         }
     }
 
@@ -212,8 +224,10 @@ class XmlTest {
                     + "<!DOCTYPE r [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>"
                     + "<r><a>&xxe;</a></r>";
 
-            assertThrows(XmlException.class,
-                    () -> Xml.extract(xxe, doc -> doc.child("r", r -> r.value("a", String.class))));
+            assertThrows(
+                    XmlException.class,
+                    () -> Xml.extract(xxe, doc -> doc.child("r", r -> r.value("a", String.class)))
+            );
         }
     }
 

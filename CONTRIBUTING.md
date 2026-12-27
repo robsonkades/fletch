@@ -1,146 +1,238 @@
+[Fletch](README.md) / Contributor guide
+
 # Contributing to Fletch
 
-The [project guide](README.md) documents the public API and behavior. This file
-covers changes to the repository, verification and releases.
+Bug reports, documentation fixes, reproducible examples and code changes are
+welcome. Please read the [code of conduct](CODE_OF_CONDUCT.md) before participating.
+The [working example](README.md#quick-start) and [architecture guide](docs/architecture.md)
+are good places to start.
 
 ## Reporting bugs and proposing changes
 
-Open a [GitHub issue](https://github.com/robsonkades/fletch/issues) with a minimal XML
-sample, extractor or mapping, expected result, actual result and exception if any.
-Include the Fletch version, JDK version, operating system and input form
-(`byte[]`, `String` or `InputStream`). Remove credentials and private document data.
-For a feature proposal, describe the use case and the behavior a caller needs.
+Search [existing issues](https://github.com/robsonkades/fletch/issues) for related
+work. Add a reproduction or test case to a matching issue, or
+[open a new issue](https://github.com/robsonkades/fletch/issues/new) for a
+non-sensitive bug, feature request or documentation problem.
 
-## Development setup
+For a bug, include a minimal XML sample, the extractor or mapping, expected and
+actual results, Fletch version or commit, JDK, operating system, input type and
+encoding. Remove credentials and private data from samples, exceptions and logs.
 
-Use a JDK 17 or later and Maven. Sources target Java 17; do not introduce preview
-features or a newer minimum runtime unintentionally. CI runs on JDK 17, 21 and 25.
-Create a branch from `master` for the change. Commands below run from the repository
-root in Bash or PowerShell; quote Maven `-D` properties in PowerShell.
+Small fixes can go straight to a [pull request](#pull-requests). For changes to
+the public API, cursor behavior, stream ownership or validation defaults, describe
+the use case in an issue first so others can help identify compatibility risks.
 
-The root POM builds the standalone core. `codegen/pom.xml` aggregates the core,
-optional generator and executable example. See the [generator guide](codegen/README.md)
-when changing generated lookup behavior or the build order.
+### Private reports
+
+For suspected vulnerabilities, use the [private security contact](#reporting-security-issues).
+For conduct concerns, use the [private reporting instructions](CODE_OF_CONDUCT.md#reporting-a-concern).
+
+## Build from source
+
+Use JDK 17 or later and Maven. Clone your fork and create a branch from the
+latest `master`. Run commands from the repository root. Quoted Maven properties
+work in Bash and PowerShell.
+
+| Location | What it builds or contains |
+| --- | --- |
+| [Root POM](pom.xml) | Standalone core targeting Java 17 |
+| [Core sources](src/main/java/io/github/robsonkades/fletch) | Runtime, public API and Javadoc |
+| [Core tests](src/test/java/io/github/robsonkades/fletch) | Regression tests, differential checks and JMH workloads |
+| [Fixtures](src/test/resources/fixtures) | XML samples, including byte-sensitive test data |
+| [Codegen reactor](codegen/pom.xml) | Core, [generator](codegen/generator) and [example consumer](codegen/example) |
+| [Workflows](.github/workflows) | Build matrix and release automation |
+
+To create a local core JAR, including features that have not shipped, run the
+following command. This also runs core tests and generates the source and Javadoc JARs.
+
+```sh
+mvn -B -ntp verify '-Dgpg.skip=true'
+```
+
+The current POM produces `target/fletch-1.6.0-SNAPSHOT.jar`. This checkout has
+[changes beyond the published JAR](docs/architecture.md#version-availability).
+To try the [per-record example](docs/mappings.md#read-each-record-with-a-cursor),
+save `RecordExample.java` in the repository root and use the local classes.
+
+```sh
+java --class-path target/classes RecordExample.java
+```
+
+The example prints `7`. The `verify` goal leaves your Maven repository's
+published dependency untouched. Keep any measurements
+outside build directories before running Maven `clean`.
 
 ## Implementation and documentation
 
-- Follow the surrounding Java style and document public types and methods with
-  Javadoc, including null behavior, ownership, limits and relevant exceptions.
-- Keep runtime dependencies out of the core. Review allocation and copying in
-  frequently executed paths; confirm performance claims with measurements.
-- Preserve cursor ordering and consumption semantics, mapping group boundaries,
-  stream ownership, session recovery and thread ownership.
-- Preserve the distinction between absent/blank element text and whitespace-only
-  attributes. Application converters receive decoded text; exceptions and explicit
-  null results propagate. See [conversion contracts](README.md#custom-conversions-presence-and-fallbacks).
-- Add focused tests for new behavior or bug fixes. Use observable outcomes and
-  boundary cases rather than assertions tied only to implementation structure.
-- Update the relevant README examples and API Javadoc with behavior changes. Mark
-  new source-only APIs as unreleased until they are actually published.
-
-Tests are colocated with their module: `src/test/java`,
-`codegen/generator/src/test/java` and `codegen/example/src/test/java`. The core also
-contains differential checks and JMH workloads; their dependencies have test scope.
+- Keep the Java 17 target and the core free of runtime dependencies. Follow
+  [EditorConfig](.editorconfig) and the surrounding Java style.
+- Document public types and methods in English Javadoc. Include null behavior,
+  input ownership, callback lifetime, resource limits and relevant exceptions.
+- Preserve cursor consumption and replay order, group boundaries, stream
+  ownership, session recovery and thread confinement. Distinguish blank text,
+  whitespace-only attributes and explicit null conversions. See
+  [conversion contracts](docs/extraction.md#custom-conversions).
+- Add focused tests in the module's `src/test/java`. Check observable results,
+  including boundary values, malformed content and failure recovery.
+- When changing the API, update the relevant [guide](README.md#guides),
+  Javadoc and [availability table](docs/architecture.md#version-availability).
+  Mark source-only behavior until a release containing it is published.
 
 ## Verification
 
-Run the complete reactor before submitting a change:
+Run the complete reactor before submitting a code change.
 
 ```sh
 mvn -B -ntp -f codegen/pom.xml verify '-Dgpg.skip=true'
 ```
 
-This compiles and tests the core, builds generated example sources, tests the
-generator and consumer, and produces the core source and Javadoc jars. Local
-verification skips signing; the publication workflow signs release artifacts.
+This runs core tests, generates the example sources and tests both generator
+and consumer. Local verification skips signing. The [Build workflow](.github/workflows/maven.yml)
+runs this reactor on JDK 17, 21 and 25. Its Java 17 job also synchronizes
+the POMs to `0.0.0-ci` and rebuilds without publishing.
 
-For a focused core iteration, `mvn -B -ntp verify '-Dgpg.skip=true'` is also useful.
-For public documentation changes, compile and run changed Java examples against
-the appropriate artifact. `mvn -B -ntp javadoc:javadoc` generates browsable API
-documentation. Check Markdown links and workflow references when moving files.
+Useful checks while iterating include the following.
 
-Preserve local measurements and other important files under build directories
-before using Maven `clean`. A normal `verify` does not require `clean`.
+```sh
+mvn -B -ntp '-Dtest=XmlCursorTest,XmlMappingTest' test
+mvn -B -ntp '-Dtest=XmlValidationTest,XmlSecurityTestSuite' test
+mvn -B -ntp '-Dtest=XmlElementXmlTest,XmlStreamingBindingTest' test
+```
+
+For offline checks and scale settings, see the [XML security guide](XML-SECURITY.md).
+For a generator change, also run the [standalone consumer](codegen/README.md#run-the-example).
+
+**If `NfeCodegenTest.originalFixtureIsUnchanged` fails**, inspect
+`git diff -- src/test/resources/fixtures/invoice`. The example checks the
+original length and digest. Pretty-printing, line endings or a trailing newline
+can change those bytes. Preserve intentional local edits and reproduce in a
+separate checkout before changing the baseline.
+
+## Documentation checks
+
+Generate the public core Javadoc with Maven.
+
+```sh
+mvn -B -ntp javadoc:javadoc
+```
+
+Open `target/site/apidocs/index.html`. The attached Javadoc JAR produced
+by `verify` uses pages under `target/apidocs`.
+
+For a combined check of package-visible members, the generator, the example
+and generated classes, first run `mvn -B -ntp -f codegen/pom.xml compile`.
+Then use a JDK with Javadoc and the following command for your shell.
+
+**PowerShell**
+
+```powershell
+$roots = 'src/main/java', 'codegen/generator/src/main/java', 'codegen/example/src/main/java', 'codegen/example/target/generated-sources/fletch'
+$files = (Get-ChildItem -Path $roots -Recurse -File -Filter '*.java').FullName
+javadoc --release 17 -encoding UTF-8 -quiet -Werror -Xdoclint:all -package -d target/site/fletch $files
+```
+
+**Bash**
+
+```sh
+find src/main/java codegen/generator/src/main/java codegen/example/src/main/java codegen/example/target/generated-sources/fletch -name '*.java' > target/fletch-sources.txt
+javadoc --release 17 -encoding UTF-8 -quiet -Werror -Xdoclint:all -package -d target/site/fletch @target/fletch-sources.txt
+```
+
+Open `target/site/fletch/index.html`. Check local Markdown links, heading
+anchors and workflow references. Compile examples with `javac --release 17`
+and run them against the documented artifact. Use the published JAR for
+release examples and the checkout for explicitly marked source features.
 
 ### Performance changes
 
-Use the [benchmark commands and methodology](README.md#performance-and-benchmarks).
-Record baseline/candidate commits, complete JVM and workload settings, raw JMH
-results, independent forks and allocation per operation. Verify equivalent output
-outside timing. Report uncertainty and observed regressions alongside gains.
-Performance evidence may be attached to the PR or retained as CI artifacts; it
-does not need a permanent directory in the source tree.
+Follow the [benchmark guide](docs/benchmarks.md). Record baseline and candidate
+commits, JVM and workload settings, raw JMH results, independent forks and
+allocation per operation. Verify equivalent output outside timing. Report
+uncertainty and regressions alongside gains. Attach evidence to the PR or
+retain it as a CI artifact.
 
 ## Pull requests
 
-Target `master`. Explain the concrete problem, resulting behavior and meaningful
-validation. State any checks that were not run or remain inconclusive. Keep the
-change scoped so it can be reviewed and reverted independently.
+Target `master` and use the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
+Link any related issue, explain the behavior change and describe any steps users
+need to take when upgrading.
 
-Before requesting review:
+For code changes, include the [verification results](#verification) and describe
+any checks you skipped or found inconclusive. For documentation-only changes,
+preview the affected pages and follow the links. Run any examples you changed.
 
-- Confirm the full reactor passes and relevant behavior has test coverage.
-- Review the diff for unrelated changes, generated outputs and local artifacts.
-- Check that examples, Javadoc and version availability match the implementation.
-- Include before/after evidence for performance claims.
+Review the diff for unrelated edits, generated output, local artifacts and
+sensitive data. Keep release tags and publishing steps separate from contribution
+builds.
+
+## Publishing snapshots
+
+[Publish snapshot](.github/workflows/snapshot.yml) runs on pushes to `master`
+in `robsonkades/fletch`. Maintainers can also dispatch it on `master`. Keep
+all four POMs on the same `X.Y.Z-SNAPSHOT` version between releases.
+
+Enable [snapshots for the namespace](https://central.sonatype.org/publish/publish-portal-snapshots/)
+`io.github.robsonkades` in Central Portal. Set `CENTRAL_USERNAME` and
+`CENTRAL_PASSWORD` to the two parts of a Central user token in GitHub Actions
+secrets available to the snapshot job.
+
+The workflow verifies the entire reactor on Java 17. A second runner deploys
+the verified core POM, binary, sources and Javadoc to
+`https://central.sonatype.com/repository/maven-snapshots/`. The generator and
+example stay source-only. A snapshot can change with each push. Use a stable
+version for reproducible builds.
 
 ## Preparing a release
 
-Version synchronization updates all four POMs: the core, codegen aggregator,
-generator and example. Use the pinned Versions Maven Plugin directly. For example,
-to prepare version `1.4.0` (substitute the intended version):
+[Prepare release](.github/workflows/release.yml) runs manually on an existing
+stable tag. For example, `v1.6.0` matches a root POM at `1.6.0-SNAPSHOT` or
+`1.6.0`. The workflow sets the stable version and SCM tag in its workspace
+only. It leaves the branch, tag and tracked POMs untouched.
+
+Configure the GitHub environment `release` to allow protected release tags
+matching `v*` and require the appropriate reviewers. Make the Central token
+available to that environment. Store the armored private key in
+`MAVEN_GPG_PRIVATE_KEY` (or `MAVEN_GPG_KEY`) and its passphrase in
+`MAVEN_GPG_PASSPHRASE`. Keep signing secrets scoped to the release environment.
+
+To rehearse version synchronization, use a disposable checkout. This command
+**edits all four POMs** and disables backup files. It mirrors the CI rehearsal.
 
 ```sh
-mvn -B -ntp -f codegen/pom.xml org.codehaus.mojo:versions-maven-plugin:2.22.0:set '-DprocessAllModules=true' '-DnewVersion=1.4.0' '-DgenerateBackupPoms=false'
+mvn -B -ntp -f codegen/pom.xml org.codehaus.mojo:versions-maven-plugin:2.22.0:set '-DprocessAllModules=true' '-DnewVersion=0.0.0-ci' '-DgenerateBackupPoms=false'
 mvn -B -ntp -f codegen/pom.xml verify '-Dgpg.skip=true'
 ```
 
-Review all four POMs and their parent/dependency versions together. Update jar
-names and consumer examples where appropriate. Prepare the user-visible changes
-and upgrade considerations in the release PR, including the README compatibility
-section. Keep the README's published-version statement accurate while the release
-is still pending, and update it after publication succeeds.
-
-The JDK 17 CI job rehearses version synchronization with `0.0.0-ci` and rebuilds
-the full reactor. The [Build workflow](.github/workflows/maven.yml) and
-[Release workflow](.github/workflows/release.yml) both invoke the same pinned
-Maven operation directly.
-
 ### Publication
 
-Dispatch **Release** on `master` with the intended version, such as `1.5.0`
-or `1.5.0-RC1`. The read-only verification job synchronizes the four POMs,
-runs the reactor on Java 17, and uploads the three core JARs. Its job summary
-records a SHA-256 digest covering the JARs and the synchronized POMs.
+1. Check the build for the intended commit on `master`. Create and push an
+   annotated tag for that commit after confirming the version is available.
+2. Dispatch the workflow on that tag. For the example above, use
+   `gh workflow run release.yml --ref v1.6.0`. The read-only job verifies all
+   modules on Java 17 and records a [digest](.github/scripts/release-digest.sh)
+   of the four POMs and three core JARs in the run summary.
+3. Review the commit and approve the `release` job. It checks for a moved tag
+   or an existing GitHub release or draft, verifies the digest on a fresh runner,
+   [signs the files](.github/scripts/sign-release.sh) and
+   [submits the bundle](.github/scripts/publish-central.sh) for validation.
+4. Match the deployment ID in the summary with the entry in
+   [Central Portal](https://central.sonatype.com/publishing/deployments).
+   Review the validated deployment and publish it manually. Once the artifacts
+   are available, review and publish the GitHub draft. It includes generated
+   notes, the three JARs, their signatures and `SHA256SUMS`.
+5. Advance the four POMs together to the next development snapshot. Update
+   the README coordinates, JAR and Javadoc URLs, version table and source-only
+   labels to reflect the published release.
 
-The publishing job runs on a fresh runner in the GitHub environment named
-`release`. It checks out the original dispatch commit, reconstructs the
-version-only POM edits, retrieves the artifact by its run-specific ID and
-checks the digest before signing. It signs the core JARs and POM, pushes the
-version commit and annotated tag atomically, uploads the signed bundle to
-Maven Central, and waits for publication before creating the GitHub release.
-The optional generator and example are distributed as source.
-
-The workflow uses the existing `CENTRAL_USERNAME`, `CENTRAL_PASSWORD`,
-`MAVEN_GPG_PRIVATE_KEY` and `MAVEN_GPG_PASSPHRASE` secrets. Configure the
-`release` environment with the authorized reviewers and allow deployments
-from the `master` branch. Protect changes to the publishing workflow and
-its scripts on that branch.
-
-Repository-scoped secrets can also be referenced by other eligible workflows.
-When signing authority is narrower than repository write access, place the
-four secrets in the protected environment under the same names. The credential
-owner must supply their values directly in GitHub. Retire the repository copies
-after confirming the environment credentials work.
-
-The workflow records Central's deployment ID in its job summary. If a run stops
-after pushing the tag, check that deployment in the Portal before retrying.
-For a published version, finish the GitHub release with the existing tag and
-the verified core, source and Javadoc JARs. See the
+If a run stops after upload, check the deployment in Central Portal and the
+GitHub drafts before retrying. If validation succeeded, finish the existing
+deployment and draft. If the draft is missing, use the verified files from
+that run and check them against the deployment before recreating it. See the
 [Central Portal publishing API](https://central.sonatype.org/publish/publish-portal-api/).
 
 ## Reporting security issues
 
-For a security vulnerability, email `robsonkades@outlook.com` with a minimal
-reproduction and affected versions instead of opening a public issue. Use the
-normal issue tracker for non-sensitive bug reports.
+Email [robsonkades@outlook.com](mailto:robsonkades@outlook.com) with the subject
+**Fletch security report**. Follow the [security policy](SECURITY.md#reporting-a-vulnerability)
+when preparing a reproduction. Keep sensitive examples out of public issues,
+pull requests and test fixtures.

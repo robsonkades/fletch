@@ -11,12 +11,23 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.openjdk.jmh.annotations.*;
-
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+
+import org.openjdk.jmh.annotations.Benchmark;
+import org.openjdk.jmh.annotations.BenchmarkMode;
+import org.openjdk.jmh.annotations.Fork;
+import org.openjdk.jmh.annotations.Measurement;
+import org.openjdk.jmh.annotations.Mode;
+import org.openjdk.jmh.annotations.OutputTimeUnit;
+import org.openjdk.jmh.annotations.Param;
+import org.openjdk.jmh.annotations.Scope;
+import org.openjdk.jmh.annotations.Setup;
+import org.openjdk.jmh.annotations.State;
+import org.openjdk.jmh.annotations.TearDown;
+import org.openjdk.jmh.annotations.Warmup;
 
 /**
  * Equivalent structured output over a rotating corpus of 16 documents.
@@ -31,9 +42,11 @@ import java.util.concurrent.TimeUnit;
 @Fork(2)
 @State(Scope.Thread)
 public class CorpusBenchmark {
-    public enum Shape { PLAIN, UNICODE, REORDERED, ATTRIBUTES, UNSELECTED }
-    public enum Source { BYTES, STRING, STREAM }
-    public enum Budget { DEFAULT, BOUNDED }
+    public enum Shape {PLAIN, UNICODE, REORDERED, ATTRIBUTES, UNSELECTED}
+
+    public enum Source {BYTES, STRING, STREAM}
+
+    public enum Budget {DEFAULT, BOUNDED}
 
     @Param({"PLAIN", "UNICODE", "REORDERED", "ATTRIBUTES", "UNSELECTED"})
     public Shape shape;
@@ -47,13 +60,20 @@ public class CorpusBenchmark {
     @Param({"DEFAULT", "BOUNDED"})
     public Budget budget;
 
-    record Result(String id, List<String> fields) {}
+    record Result(String id, List<String> fields) {
+    }
 
     static final class Draft {
         String id;
         final String[] fields;
-        Draft(final int count) { fields = new String[count]; }
-        Result finish() { return new Result(id, List.of(fields)); }
+
+        Draft(final int count) {
+            fields = new String[count];
+        }
+
+        Result finish() {
+            return new Result(id, List.of(fields));
+        }
     }
 
     static final int VARIANTS = 16;
@@ -77,12 +97,16 @@ public class CorpusBenchmark {
             builder.text("/r/" + names[i], (d, v) -> d.fields[field] = v.asString());
         }
         mapping = builder.build(Draft::finish);
-        cursor = doc -> doc.child("r", r -> {
-            final Draft draft = new Draft(fanout);
-            draft.id = r.attribute("id", String.class);
-            for (int i = 0; i < fanout; i++) draft.fields[i] = r.value(names[i], String.class);
-            return draft.finish();
-        });
+        cursor = doc -> doc.child(
+                "r", r -> {
+                    final Draft draft = new Draft(fanout);
+                    draft.id = r.attribute("id", String.class);
+                    for (int i = 0; i < fanout; i++) {
+                        draft.fields[i] = r.value(names[i], String.class);
+                    }
+                    return draft.finish();
+                }
+        );
         limits = budget == Budget.DEFAULT ? XmlLimits.defaults() : XmlLimits.builder()
                 .maxInputBytes(1024 * 1024).maxDepth(16).maxElements(1024)
                 .maxNameBytes(128).maxAttributesPerElement(64).maxTextBytes(4096).build();
@@ -98,7 +122,9 @@ public class CorpusBenchmark {
             expected[variant] = new Result(id, List.of(values));
             final StringBuilder xml = new StringBuilder("<r id=\"").append(id).append('"');
             if (shape == Shape.ATTRIBUTES) {
-                for (int a = 0; a < 32; a++) xml.append(" ignored").append(a).append("=\"x&amp;y\"");
+                for (int a = 0; a < 32; a++) {
+                    xml.append(" ignored").append(a).append("=\"x&amp;y\"");
+                }
             }
             xml.append('>');
             for (int position = 0; position < fanout; position++) {
@@ -122,16 +148,24 @@ public class CorpusBenchmark {
     }
 
     @Benchmark
-    public Result mapping() { return readMapping(next++ & (VARIANTS - 1)); }
+    public Result mapping() {
+        return readMapping(next++ & (VARIANTS - 1));
+    }
 
     @Benchmark
-    public Result mappingSession() { return readSession(next++ & (VARIANTS - 1)); }
+    public Result mappingSession() {
+        return readSession(next++ & (VARIANTS - 1));
+    }
 
     @TearDown
-    public void close() { session.close(); }
+    public void close() {
+        session.close();
+    }
 
     @Benchmark
-    public Result cursor() { return readCursor(next++ & (VARIANTS - 1)); }
+    public Result cursor() {
+        return readCursor(next++ & (VARIANTS - 1));
+    }
 
     private Result readMapping(final int index) {
         return switch (source) {

@@ -11,10 +11,10 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-
 import java.util.Arrays;
 import java.util.Random;
+
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -29,8 +29,10 @@ class ByteScannerNameTest {
                 Arrays.fill(bytes, (byte) 'a');
                 bytes[position + 3] = (byte) value;
                 for (int end = 3; end <= 35; end++) {
-                    assertEquals(scalar(bytes, 3, end), scan(bytes, 3, end),
-                            "value=" + value + ", position=" + position + ", end=" + end);
+                    assertEquals(
+                            scalar(bytes, 3, end), scan(bytes, 3, end),
+                            "value=" + value + ", position=" + position + ", end=" + end
+                    );
                 }
             }
         }
@@ -56,8 +58,10 @@ class ByteScannerNameTest {
             random.nextBytes(bytes);
             final int from = random.nextInt(bytes.length + 1);
             final int to = from + random.nextInt(bytes.length - from + 1);
-            assertEquals(scalar(bytes, from, to), scan(bytes, from, to),
-                    "trial=" + trial + ", range=[" + from + "," + to + "), length=" + bytes.length);
+            assertEquals(
+                    scalar(bytes, from, to), scan(bytes, from, to),
+                    "trial=" + trial + ", range=[" + from + "," + to + "), length=" + bytes.length
+            );
         }
     }
 
@@ -70,7 +74,9 @@ class ByteScannerNameTest {
     private static int scalar(final byte[] bytes, int from, final int to) {
         while (from < to) {
             final int c = bytes[from] & 0xFF;
-            if (c == '>' || c == '/' || c == '=' || c <= ' ') break;
+            if (c == '>' || c == '/' || c == '=' || c <= ' ') {
+                break;
+            }
             from++;
         }
         return from;

@@ -15,10 +15,10 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -59,7 +59,9 @@ class SwarTest {
         }
     }
 
-    /** Bytes after the name must never leak into the hash. */
+    /**
+     * Bytes after the name must never leak into the hash.
+     */
     @Test
     void hashIgnoresTrailingGarbage() {
         final byte[] name = "infNFe".getBytes(StandardCharsets.UTF_8);
@@ -94,25 +96,37 @@ class SwarTest {
         }
         for (int from = 0; from <= b.length; from++) {
             for (int to = from; to <= b.length; to++) {
-                assertEquals(naive(b, from, to, '<', -1, -1),
-                        Swar.memchr(b, from, to, '<'), "memchr [" + from + "," + to + ")");
-                assertEquals(naive(b, from, to, '<', '&', -1),
-                        Swar.memchr2(b, from, to, '<', '&'), "memchr2 [" + from + "," + to + ")");
-                assertEquals(naive(b, from, to, '<', '&', '\r'),
-                        Swar.memchr3(b, from, to, '<', '&', '\r'), "memchr3 [" + from + "," + to + ")");
+                assertEquals(
+                        naive(b, from, to, '<', -1, -1),
+                        Swar.memchr(b, from, to, '<'), "memchr [" + from + "," + to + ")"
+                );
+                assertEquals(
+                        naive(b, from, to, '<', '&', -1),
+                        Swar.memchr2(b, from, to, '<', '&'), "memchr2 [" + from + "," + to + ")"
+                );
+                assertEquals(
+                        naive(b, from, to, '<', '&', '\r'),
+                        Swar.memchr3(b, from, to, '<', '&', '\r'), "memchr3 [" + from + "," + to + ")"
+                );
             }
         }
     }
 
-    private static int naive(final byte[] b, final int from, final int to,
-                             final int t1, final int t2, final int t3) {
+    private static int naive(
+            final byte[] b, final int from, final int to,
+            final int t1, final int t2, final int t3
+    ) {
         for (int i = from; i < to; i++) {
-            if (b[i] == t1 || (t2 >= 0 && b[i] == t2) || (t3 >= 0 && b[i] == t3)) return i;
+            if (b[i] == t1 || (t2 >= 0 && b[i] == t2) || (t3 >= 0 && b[i] == t3)) {
+                return i;
+            }
         }
         return -1;
     }
 
-    /** Same-prefix names of different lengths must not collide via masking. */
+    /**
+     * Same-prefix names of different lengths must not collide via masking.
+     */
     @Test
     void hashSeparatesPrefixesByLength() {
         final byte[] b = "prodprodprodprod".getBytes(StandardCharsets.UTF_8);

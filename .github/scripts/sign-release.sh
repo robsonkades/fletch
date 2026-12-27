@@ -2,6 +2,7 @@
 # Sign an allowlisted set of already-verified files on the publishing runner.
 set -euo pipefail
 jar_dir=$1
+: "${RELEASE_GPG_PRIVATE_KEY:?}" "${RELEASE_GPG_PASSPHRASE:?}"
 bundle=$(mktemp -d)
 export GNUPGHOME
 GNUPGHOME=$(mktemp -d)
@@ -21,4 +22,5 @@ for file in "$dest"/*; do
     "${algorithm}sum" "$file" | cut -d ' ' -f 1 > "$file.$algorithm"
   done
 done
+cp "$dest"/*.jar.asc "$jar_dir/"
 (cd "$bundle" && python3 -m zipfile -c "$RUNNER_TEMP/central-bundle.zip" io)

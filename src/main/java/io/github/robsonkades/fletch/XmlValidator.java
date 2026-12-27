@@ -15,6 +15,18 @@
  */
 package io.github.robsonkades.fletch;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.ParserConfigurationException;
+import javax.xml.parsers.SAXParserFactory;
+
 import org.xml.sax.Attributes;
 import org.xml.sax.InputSource;
 import org.xml.sax.Locator;
@@ -24,33 +36,44 @@ import org.xml.sax.XMLReader;
 import org.xml.sax.ext.Locator2;
 import org.xml.sax.helpers.DefaultHandler;
 
-import javax.xml.XMLConstants;
-import javax.xml.parsers.ParserConfigurationException;
-import javax.xml.parsers.SAXParserFactory;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.Objects;
-import java.util.concurrent.ArrayBlockingQueue;
-
 /**
- * One validation run. The scanner applies lexical byte limits before SAX sees the corresponding token.
+ * Checks one complete XML 1.0 document. The scanner enforces byte budgets
+ * before passing normalized UTF-8 slices to a namespace-aware SAX reader.
+ * The reader checks well-formedness and delivers expanded element names to
+ * the optional namespace policy.
+ *
+ * <p>Only an idle reader and its small input window can be reused. Input,
+ * token positions, text counts and policy callbacks belong to this run.
  */
 final class XmlValidator extends ByteScanner {
-    // Limits idle readers, never the number of concurrent validations.
-    private static final ArrayBlockingQueue<XMLReader> IDLE_READERS = new ArrayBlockingQueue<>(8);
+    private static final int INPUT_WINDOW = 4096;
+    /** Bounds idle readers only. A busy pool never blocks a new validation. */
+    private static final ArrayBlockingQueue<ReaderSlot> IDLE_READERS = new ArrayBlockingQueue<>(8);
+
+    /** A configured reader and optional stream window lent to one validation at a time. */
+    private static final class ReaderSlot {
+        final XMLReader reader = secureReader();
+        byte[] window;
+    }
+
     private final XmlNamespacePolicy namespacePolicy;
     private int position;
     private int end;
     private int depth;
     private int textBytes;
     private Section section;
+    private long sectionStart;
+    private boolean oversized;
 
+    /**
+     * Initializes fresh counters for one validation.
+     *
+     * @param limits          input, structure and text budgets
+     * @param namespacePolicy optional expanded-name rules, or {@code null} for standard namespace checks
+     * @throws NullPointerException if limits is null
+     */
     XmlValidator(final XmlLimits limits, final XmlNamespacePolicy namespacePolicy) {
-        super(DEFAULT_WINDOW);
+        super(INPUT_WINDOW);
         this.limits = Objects.requireNonNull(limits, "limits");
         this.namespacePolicy = namespacePolicy;
     }
@@ -75,31 +98,54 @@ final class XmlValidator extends ByteScanner {
         }
     }
 
+    /**
+     * Checks the input size and encoding before parsing the complete array.
+     *
+     * @param xml encoded document, held stable by the caller
+     * @throws XmlException if the document, resource limits or namespace policy fail validation
+     */
     void validate(final byte[] xml) {
         prepare(xml, xml.length, true);
-        parse();
+        parse(IDLE_READERS.poll());
     }
 
+    /**
+     * Validates through EOF, transcoding successive windows as necessary.
+     *
+     * @param input caller-owned stream, left open on both success and failure
+     * @throws XmlException if validation or an input operation fails
+     */
     void validate(final InputStream input) {
+        final ReaderSlot idle = IDLE_READERS.poll();
+        if (idle != null) {
+            io = idle.window;
+        }
         beginEncodedStream(input);
-        parse();
+        parse(idle);
     }
 
-    private void parse() {
+    private void parse(final ReaderSlot idle) {
         position = scanFrom;
         end = position;
-        final XMLReader idle = IDLE_READERS.poll();
-        final XMLReader reader = idle == null ? secureReader() : idle;
+        final ReaderSlot slot = idle == null ? new ReaderSlot() : idle;
+        final XMLReader reader = slot.reader;
         final Policy handler = new Policy();
         reader.setContentHandler(handler);
         reader.setErrorHandler(handler);
         reader.setEntityResolver(handler);
         // The scanner already checked the source declaration and normalized the encoding.
-        final InputSource source = new InputSource(new InputStreamReader(new CheckedBytes(), StandardCharsets.UTF_8.newDecoder()));
+        final InputSource source = new InputSource(new InputStreamReader(
+                new CheckedBytes(),
+                StandardCharsets.UTF_8.newDecoder()
+        ));
         try {
             reader.parse(source);
         } catch (SAXParseException ex) {
-            throw new XmlException(XmlException.Reason.INVALID_XML, "Invalid XML at line " + ex.getLineNumber() + ", column " + ex.getColumnNumber(), ex);
+            throw new XmlException(
+                    XmlException.Reason.INVALID_XML,
+                    "Invalid XML at line " + ex.getLineNumber() + ", column " + ex.getColumnNumber(),
+                    ex
+            );
         } catch (CharacterCodingException ex) {
             throw new XmlException(XmlException.Reason.INVALID_XML, "Invalid UTF-8 in XML input", ex);
         } catch (IOException ex) {
@@ -107,18 +153,24 @@ final class XmlValidator extends ByteScanner {
         } catch (SAXException ex) {
             throw new XmlException(XmlException.Reason.INVALID_XML, "XML validation failed", ex);
         }
-        // Keep only readers from successful small documents: SAX can retain enlarged buffers.
-        if (base + n <= DEFAULT_WINDOW) {
+        // A long series of small tags does not require a large SAX token buffer.
+        // Drop readers after large tokens, deep nesting, failures or huge documents.
+        if (!oversized && base + n <= XmlLimits.untrustedInput().maxInputBytes) {
             reader.setContentHandler(null);
             reader.setErrorHandler(null);
             reader.setEntityResolver(null);
-            IDLE_READERS.offer(reader);
+            if (io != null && io.length <= INPUT_WINDOW) {
+                slot.window = io;
+            }
+            IDLE_READERS.offer(slot);
         }
     }
 
     private boolean refill() {
         final int shift = more(position);
-        if (shift < 0) return false;
+        if (shift < 0) {
+            return false;
+        }
         position -= shift;
         end = position;
         return true;
@@ -126,22 +178,38 @@ final class XmlValidator extends ByteScanner {
 
     private boolean ensure(final int count) {
         while (n - position < count) {
-            if (!refill()) return false;
+            if (!refill()) {
+                return false;
+            }
         }
         return true;
     }
 
+    /**
+     * Exposes the next checked byte range to the decoder. A long text run or
+     * delimited section can supply multiple ranges without retaining its full content.
+     *
+     * @return whether a non-empty slice is ready at the current position
+     */
     private boolean availableSlice() {
-        if (position < end) return true;
-        if (!ensure(1)) return false;
+        if (position < end) {
+            return true;
+        }
+        if (!ensure(1)) {
+            return false;
+        }
         if (section != null) {
             sectionContent();
         } else if (b[position] != '<') {
             final int lt = Swar.memchr(b, position, n, '<');
             end = lt < 0 ? n : lt;
-            if (depth > 0) countText(end - position);
+            if (depth > 0) {
+                countText(end - position);
+            }
         } else {
-            if (!ensure(2)) throw fail("Truncated markup", position);
+            if (!ensure(2)) {
+                throw fail("Truncated markup", position);
+            }
             switch (b[position + 1]) {
                 case '?' -> openSection(Section.PI, 2);
                 case '!' -> declaration();
@@ -153,67 +221,101 @@ final class XmlValidator extends ByteScanner {
 
     private void elementTag() {
         final boolean closing = b[position + 1] == '/';
-        if (!closing) checkElement(depth + 1, position);
+        if (!closing) {
+            checkElement(depth + 1, position);
+        }
         while (true) {
             final int name = position + (closing ? 2 : 1);
             final int e = nameEnd(name);
             if (e < n) {
-                if (e == name) throw fail("Missing element name", name);
+                if (e == name) {
+                    throw fail("Missing element name", name);
+                }
                 if (closing) {
                     end = closeAngleOr(e);
                     if (end >= 0) {
-                        if (depth == 0) throw fail("Unexpected end tag", position);
+                        if (depth == 0) {
+                            throw fail("Unexpected end tag", position);
+                        }
                         depth--;
                         return;
                     }
                 } else {
                     final int gt = tagEndOr(e);
                     if (gt >= 0) {
-                        if (b[gt - 1] != '/') depth++;
+                        if (gt - position >= INPUT_WINDOW || depth >= XmlLimits.untrustedInput().maxDepth) {
+                            oversized = true;
+                        }
+                        if (b[gt - 1] != '/') {
+                            depth++;
+                        }
                         end = gt + 1;
                         return;
                     }
                 }
             }
-            if (!refill()) throw fail("Unterminated element tag", position);
+            if (!refill()) {
+                throw fail("Unterminated element tag", position);
+            }
         }
     }
 
     private void declaration() {
-        if (startsWith("<!--")) openSection(Section.COMMENT, 4);
-        else if (startsWith("<![CDATA[")) openSection(Section.CDATA, 9);
-        else if (startsWith("<!DOCTYPE")) {
-            throw new XmlException(XmlException.Reason.FORBIDDEN_FEATURE, "DOCTYPE is prohibited (byte offset " + (base + position) + ")", null);
-        } else throw fail("Invalid markup declaration", position);
+        if (startsWith("<!--")) {
+            openSection(Section.COMMENT, 4);
+        } else if (startsWith("<![CDATA[")) {
+            openSection(Section.CDATA, 9);
+        } else if (startsWith("<!DOCTYPE")) {
+            throw new XmlException(
+                    XmlException.Reason.FORBIDDEN_FEATURE,
+                    "DOCTYPE is prohibited (byte offset " + (base + position) + ")",
+                    null
+            );
+        } else {
+            throw fail("Invalid markup declaration", position);
+        }
     }
 
     private boolean startsWith(final String ascii) {
-        if (!ensure(ascii.length())) return false;
+        if (!ensure(ascii.length())) {
+            return false;
+        }
         for (int i = 0; i < ascii.length(); i++) {
-            if (b[position + i] != ascii.charAt(i)) return false;
+            if (b[position + i] != ascii.charAt(i)) {
+                return false;
+            }
         }
         return true;
     }
 
     private void openSection(final Section kind, final int prefixLength) {
         section = kind;
+        sectionStart = base + position;
         end = position + prefixLength;
     }
 
     private void sectionContent() {
         final byte[] delimiter = section.terminator;
-        if (!ensure(delimiter.length)) throw fail("Unterminated " + section, position);
+        if (!ensure(delimiter.length)) {
+            throw fail("Unterminated " + section, position);
+        }
         final int last = n - delimiter.length;
         int i = position;
         while (i <= last) {
-            if (b[i] == delimiter[0] && Arrays.equals(b, i, i + delimiter.length, delimiter, 0, delimiter.length))
+            if (b[i] == delimiter[0] && Arrays.equals(b, i, i + delimiter.length, delimiter, 0, delimiter.length)) {
                 break;
+            }
             i++;
         }
-        if (section == Section.CDATA) countText(i - position);
+        if (section == Section.CDATA) {
+            countText(i - position);
+        }
         end = i;
         if (i <= last) {
             end += delimiter.length;
+            if (base + end - sectionStart > INPUT_WINDOW) {
+                oversized = true;
+            }
             section = null;
         }
     }
@@ -225,6 +327,7 @@ final class XmlValidator extends ByteScanner {
         textBytes += count;
     }
 
+    /** Markup whose terminator may straddle windows. Only CDATA contributes to the text budget. */
     private enum Section {
         COMMENT("-->"), CDATA("]]>"), PI("?>");
         final byte[] terminator;
@@ -234,6 +337,7 @@ final class XmlValidator extends ByteScanner {
         }
     }
 
+    /** Checks SAX events against XML version, feature and namespace restrictions. */
     private final class Policy extends DefaultHandler {
         private Locator locator;
         private boolean root = true;
@@ -252,7 +356,11 @@ final class XmlValidator extends ByteScanner {
                 throw forbidden("XInclude");
             }
             if (namespacePolicy != null && !namespacePolicy.accepts(root, uri, local)) {
-                throw new XmlException(XmlException.Reason.NAMESPACE_MISMATCH, "Element does not match the namespace policy" + location(), null);
+                throw new XmlException(
+                        XmlException.Reason.NAMESPACE_MISMATCH,
+                        "Element does not match the namespace policy" + location(),
+                        null
+                );
             }
             root = false;
         }
@@ -263,7 +371,11 @@ final class XmlValidator extends ByteScanner {
         }
 
         private XmlException forbidden(final String feature) {
-            return new XmlException(XmlException.Reason.FORBIDDEN_FEATURE, feature + " is prohibited" + location(), null);
+            return new XmlException(
+                    XmlException.Reason.FORBIDDEN_FEATURE,
+                    feature + " is prohibited" + location(),
+                    null
+            );
         }
 
         private String location() {
@@ -288,12 +400,21 @@ final class XmlValidator extends ByteScanner {
         @Override
         public int read(final byte[] target, final int offset, final int length) {
             Objects.checkFromIndexSize(offset, length, target.length);
-            if (length == 0) return 0;
-            if (!availableSlice()) return -1;
-            final int count = Math.min(length, end - position);
-            System.arraycopy(b, position, target, offset, count);
-            position += count;
-            return count;
+            if (length == 0) {
+                return 0;
+            }
+            if (!availableSlice()) {
+                return -1;
+            }
+            int copied = 0;
+            do {
+                final int count = Math.min(length - copied, end - position);
+                System.arraycopy(b, position, target, offset + copied, count);
+                position += count;
+                copied += count;
+                // Return checked bytes before asking the source for another window.
+            } while (copied < length && position < n && availableSlice());
+            return copied;
         }
     }
 }

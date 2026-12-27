@@ -11,12 +11,12 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
-
 import java.time.LocalDate;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
+
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -28,8 +28,12 @@ class ValueApiBenchmarkTest {
         benchmark.presentPercent = presentPercent;
         final IntFunction<Integer> number = i -> present(i, presentPercent) ? Integer.valueOf(1000 + i * 31) : null;
         final IntFunction<Integer> fallback = i -> present(i, presentPercent) ? Integer.valueOf(1000 + i * 31) : -1;
-        final IntFunction<LocalDate> date = i -> present(i, presentPercent) ? LocalDate.of(2026, 9, 1).plusDays(i) : null;
-        final IntFunction<LocalDate> extendedDate = i -> present(i, presentPercent) ? LocalDate.of(12026, 9, 1).plusDays(i) : null;
+        final IntFunction<LocalDate> date = i -> present(i, presentPercent) ? LocalDate
+                .of(2026, 9, 1)
+                .plusDays(i) : null;
+        final IntFunction<LocalDate> extendedDate = i -> present(i, presentPercent) ? LocalDate
+                .of(12026, 9, 1)
+                .plusDays(i) : null;
         assertRotation(benchmark, benchmark::nativeInteger, number);
         assertRotation(benchmark, benchmark::customInteger, number);
         assertRotation(benchmark, benchmark::existsThenInteger, number);
@@ -37,6 +41,7 @@ class ValueApiBenchmarkTest {
         assertRotation(benchmark, benchmark::customIntegerFallback, fallback);
         assertRotation(benchmark, benchmark::manualDate, date);
         assertRotation(benchmark, benchmark::typedDate, date);
+        assertRotation(benchmark, benchmark::mappingDate, date);
         assertRotation(benchmark, benchmark::typedExtendedDate, extendedDate);
     }
 
@@ -44,14 +49,18 @@ class ValueApiBenchmarkTest {
         return (index * 37 % 64) < percent * 64 / 100;
     }
 
-    private static <T> void assertRotation(final ValueApiBenchmark benchmark,
-                                         final Supplier<ValueApiBenchmark.Read<T>> operation,
-                                         final IntFunction<T> value) {
+    private static <T> void assertRotation(
+            final ValueApiBenchmark benchmark,
+            final Supplier<ValueApiBenchmark.Read<T>> operation,
+            final IntFunction<T> value
+    ) {
         benchmark.setup();
         for (int i = 0; i < 128; i++) {
             final int index = i % 64;
-            assertEquals(new ValueApiBenchmark.Read<>(value.apply(index), "end-" + index), operation.get(),
-                    "presence=" + benchmark.presentPercent + ", invocation=" + i);
+            assertEquals(
+                    new ValueApiBenchmark.Read<>(value.apply(index), "end-" + index), operation.get(),
+                    "presence=" + benchmark.presentPercent + ", invocation=" + i
+            );
         }
     }
 }

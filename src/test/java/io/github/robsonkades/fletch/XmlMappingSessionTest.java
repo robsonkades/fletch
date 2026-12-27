@@ -11,11 +11,6 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
-
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,7 +25,18 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class XmlMappingSessionTest {
     private static final String XML = "<r><v>ok</v></r>";
@@ -50,7 +56,8 @@ class XmlMappingSessionTest {
         }
     }
 
-    @ParameterizedTest @EnumSource(Source.class)
+    @ParameterizedTest
+    @EnumSource(Source.class)
     void eachDocumentHasAFreshDraftAndPreviousResultsRemainValid(final Source source) {
         final var mapping = Xml.mapping(ArrayList<String>::new)
                 .text("/r/v", (d, v) -> d.add(v.asString())).build(d -> d);
@@ -64,16 +71,19 @@ class XmlMappingSessionTest {
         }
     }
 
-    @ParameterizedTest @EnumSource(Source.class)
+    @ParameterizedTest
+    @EnumSource(Source.class)
     void limitsAreReappliedAfterSuccessFailureAndNullInput(final Source source) {
-        record Budget(XmlLimits limits, String rejected) {}
+        record Budget(XmlLimits limits, String rejected) {
+        }
         final List<Budget> budgets = List.of(
                 new Budget(XmlLimits.builder().maxInputBytes(16).build(), " " + XML),
                 new Budget(XmlLimits.builder().maxDepth(2).build(), "<r><x><y/></x><v>ok</v></r>"),
                 new Budget(XmlLimits.builder().maxElements(2).build(), "<r><x/><v>ok</v></r>"),
                 new Budget(XmlLimits.builder().maxNameBytes(1).build(), "<r><xx/><v>ok</v></r>"),
                 new Budget(XmlLimits.builder().maxAttributesPerElement(0).build(), "<r a=''><v>ok</v></r>"),
-                new Budget(XmlLimits.builder().maxTextBytes(2).build(), "<r><v>bad</v></r>"));
+                new Budget(XmlLimits.builder().maxTextBytes(2).build(), "<r><v>bad</v></r>")
+        );
         for (Budget budget : budgets) {
             try (var session = VALUE.openSession(budget.limits())) {
                 assertEquals("ok", source.extract(session, XML));
@@ -85,7 +95,8 @@ class XmlMappingSessionTest {
         }
     }
 
-    @ParameterizedTest @EnumSource(Source.class)
+    @ParameterizedTest
+    @EnumSource(Source.class)
     void parsingAndConversionFailuresDoNotPoisonTheSession(final Source source) {
         final var mapping = Xml.mapping(() -> new int[1])
                 .text("/r/v", (d, v) -> d[0] = v.asInt()).build(d -> d[0]);
@@ -96,20 +107,29 @@ class XmlMappingSessionTest {
         }
     }
 
-    enum Callback { SUPPLIER, BINDING, FINISHER }
+    enum Callback {SUPPLIER, BINDING, FINISHER}
 
-    @ParameterizedTest @EnumSource(Callback.class)
+    @ParameterizedTest
+    @EnumSource(Callback.class)
     void callbackFailuresPropagateAndReleaseDraftsAndInput(final Callback stage) throws Exception {
         final AssertionError failure = new AssertionError("callback failure");
         final AtomicReference<Callback> failing = new AtomicReference<>(stage);
         final var mapping = Xml.mapping(() -> {
-            if (failing.get() == Callback.SUPPLIER) throw failure;
+            if (failing.get() == Callback.SUPPLIER) {
+                throw failure;
+            }
             return new String[1];
-        }).text("/r/v", (d, v) -> {
-            if (failing.get() == Callback.BINDING) throw failure;
-            d[0] = v.asString();
-        }).build(d -> {
-            if (failing.get() == Callback.FINISHER) throw failure;
+        }).text(
+                "/r/v", (d, v) -> {
+                    if (failing.get() == Callback.BINDING) {
+                        throw failure;
+                    }
+                    d[0] = v.asString();
+                }
+        ).build(d -> {
+            if (failing.get() == Callback.FINISHER) {
+                throw failure;
+            }
             return d[0];
         });
         try (var session = mapping.openSession()) {
@@ -121,7 +141,8 @@ class XmlMappingSessionTest {
         }
     }
 
-    @ParameterizedTest @EnumSource(Callback.class)
+    @ParameterizedTest
+    @EnumSource(Callback.class)
     void callbacksCannotReenterOrCloseTheirActiveSession(final Callback stage) {
         final AtomicReference<XmlMappingSession<String>> reference = new AtomicReference<>();
         final Runnable misuse = () -> {
@@ -131,13 +152,21 @@ class XmlMappingSessionTest {
             assertThrows(IllegalStateException.class, () -> reference.get().close());
         };
         final var mapping = Xml.mapping(() -> {
-            if (stage == Callback.SUPPLIER) misuse.run();
+            if (stage == Callback.SUPPLIER) {
+                misuse.run();
+            }
             return new String[1];
-        }).text("/r/v", (d, v) -> {
-            if (stage == Callback.BINDING) misuse.run();
-            d[0] = v.asString();
-        }).build(d -> {
-            if (stage == Callback.FINISHER) misuse.run();
+        }).text(
+                "/r/v", (d, v) -> {
+                    if (stage == Callback.BINDING) {
+                        misuse.run();
+                    }
+                    d[0] = v.asString();
+                }
+        ).build(d -> {
+            if (stage == Callback.FINISHER) {
+                misuse.run();
+            }
             return d[0];
         });
         try (var session = mapping.openSession()) {
@@ -150,13 +179,18 @@ class XmlMappingSessionTest {
     @Test
     void aCallbackCanUseTheSameMappingThroughThePoolOrAnotherSession() {
         final AtomicReference<XmlMapping<Integer>> reference = new AtomicReference<>();
-        final var mapping = Xml.mapping(() -> new int[1]).text("/r/v", (d, v) -> {
-            if (v.asInt() == 0) { d[0] = 7; return; }
-            try (var nested = reference.get().openSession()) {
-                d[0] = nested.extract("<r><v>0</v></r>")
-                        + Xml.extract("<r><v>0</v></r>", reference.get()) + v.asInt();
-            }
-        }).build(d -> d[0]);
+        final var mapping = Xml.mapping(() -> new int[1]).text(
+                "/r/v", (d, v) -> {
+                    if (v.asInt() == 0) {
+                        d[0] = 7;
+                        return;
+                    }
+                    try (var nested = reference.get().openSession()) {
+                        d[0] = nested.extract("<r><v>0</v></r>")
+                                + Xml.extract("<r><v>0</v></r>", reference.get()) + v.asInt();
+                    }
+                }
+        ).build(d -> d[0]);
         reference.set(mapping);
         try (var session = mapping.openSession()) {
             assertEquals(19, session.extract("<r><v>5</v></r>"));
@@ -186,8 +220,16 @@ class XmlMappingSessionTest {
         final IOException failure = new IOException("broken stream");
         final class BrokenStream extends InputStream {
             boolean closed;
-            @Override public int read() throws IOException { throw failure; }
-            @Override public void close() { closed = true; }
+
+            @Override
+            public int read() throws IOException {
+                throw failure;
+            }
+
+            @Override
+            public void close() {
+                closed = true;
+            }
         }
         final BrokenStream input = new BrokenStream();
         try (var session = VALUE.openSession()) {
@@ -204,8 +246,15 @@ class XmlMappingSessionTest {
                 .text("/r/v", (d, v) -> d[0] = v.asString()).required("/r/v").build(d -> d[0]);
         final class TrackedStream extends ByteArrayInputStream {
             boolean closed;
-            TrackedStream() { super((XML + " ".repeat(100_000)).getBytes(StandardCharsets.UTF_8)); }
-            @Override public void close() { closed = true; }
+
+            TrackedStream() {
+                super((XML + " ".repeat(100_000)).getBytes(StandardCharsets.UTF_8));
+            }
+
+            @Override
+            public void close() {
+                closed = true;
+            }
         }
         final TrackedStream input = new TrackedStream();
         try (var session = mapping.openSession(XmlLimits.builder().maxInputBytes(1024).build())) {
@@ -217,7 +266,8 @@ class XmlMappingSessionTest {
         assertFalse(input.closed);
     }
 
-    @ParameterizedTest @ValueSource(strings = {"UTF-8", "ISO-8859-1", "UTF-16"})
+    @ParameterizedTest
+    @ValueSource(strings = {"UTF-8", "ISO-8859-1", "UTF-16"})
     void aSessionCanAlternateEncodedArraysStreamsAndDecodedStrings(final String encoding) {
         final byte[] xml = ("<?xml version='1.0' encoding='" + encoding + "'?><r><v>café</v></r>")
                 .getBytes(Charset.forName(encoding));
@@ -232,9 +282,11 @@ class XmlMappingSessionTest {
     void outlierStreamBuffersAreTrimmedBetweenDocuments() throws Exception {
         try (var session = VALUE.openSession()) {
             final String value = "x".repeat(2 * 1024 * 1024);
-            assertEquals(value, session.extract(new ByteArrayInputStream(("<r><v>" + value + "</v></r>")
-                    .getBytes(StandardCharsets.UTF_8))));
-            assertNull(((XmlMappingEngine<?>) field(session, "engine")).io);
+            assertEquals(
+                    value, session.extract(new ByteArrayInputStream(("<r><v>" + value + "</v></r>")
+                            .getBytes(StandardCharsets.UTF_8)))
+            );
+            assertEquals(1 << 20, ((XmlMappingEngine<?>) field(session, "engine")).io.length);
             assertEquals("ok", session.extract(XML));
             assertReleased(session);
         }
@@ -250,7 +302,8 @@ class XmlMappingSessionTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(booleans = {false, true})
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void anotherThreadCannotExtractOrCloseEvenWhileTheOwnerIsInACallback(final boolean active) throws Exception {
         final var worker = Executors.newSingleThreadExecutor();
         final AtomicReference<XmlMappingSession<String>> reference = new AtomicReference<>();
@@ -262,15 +315,23 @@ class XmlMappingSessionTest {
                     }
                     assertThrows(IllegalStateException.class, () -> reference.get().close());
                 }).get(10, TimeUnit.SECONDS);
-            } catch (Exception failure) { throw new AssertionError(failure); }
+            } catch (Exception failure) {
+                throw new AssertionError(failure);
+            }
         };
-        final var mapping = Xml.mapping(() -> new String[1]).text("/r/v", (d, v) -> {
-            if (active) foreignCalls.run();
-            d[0] = v.asString();
-        }).build(d -> d[0]);
+        final var mapping = Xml.mapping(() -> new String[1]).text(
+                "/r/v", (d, v) -> {
+                    if (active) {
+                        foreignCalls.run();
+                    }
+                    d[0] = v.asString();
+                }
+        ).build(d -> d[0]);
         try (var session = mapping.openSession()) {
             reference.set(session);
-            if (!active) foreignCalls.run();
+            if (!active) {
+                foreignCalls.run();
+            }
             assertEquals("ok", session.extract(XML));
         } finally {
             worker.shutdownNow();
@@ -282,11 +343,16 @@ class XmlMappingSessionTest {
     void workersSharingAMappingKeepOverlappingSessionDocumentsIsolated() throws Exception {
         final int count = 4;
         final CyclicBarrier overlap = new CyclicBarrier(count);
-        final var mapping = Xml.mapping(() -> new int[1]).text("/r/v", (d, v) -> {
-            try { overlap.await(10, TimeUnit.SECONDS); }
-            catch (Exception failure) { throw new AssertionError(failure); }
-            d[0] = v.asInt();
-        }).build(d -> d[0]);
+        final var mapping = Xml.mapping(() -> new int[1]).text(
+                "/r/v", (d, v) -> {
+                    try {
+                        overlap.await(10, TimeUnit.SECONDS);
+                    } catch (Exception failure) {
+                        throw new AssertionError(failure);
+                    }
+                    d[0] = v.asInt();
+                }
+        ).build(d -> d[0]);
         final var workers = Executors.newFixedThreadPool(count);
         try {
             final List<Future<?>> jobs = new ArrayList<>();
@@ -301,7 +367,9 @@ class XmlMappingSessionTest {
                     }
                 }));
             }
-            for (Future<?> job : jobs) job.get(15, TimeUnit.SECONDS);
+            for (Future<?> job : jobs) {
+                job.get(15, TimeUnit.SECONDS);
+            }
         } finally {
             workers.shutdownNow();
             assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));
@@ -315,7 +383,9 @@ class XmlMappingSessionTest {
         assertNull(engine.b, "input array");
         assertNull(engine.valA, "selected text");
         assertNull(field(field(engine, "val"), "a"), "binding value");
-        for (Object draft : (Object[]) field(engine, "drafts")) assertNull(draft, "draft");
+        for (Object draft : (Object[]) field(engine, "drafts")) {
+            assertNull(draft, "draft");
+        }
     }
 
     private static Object field(final Object owner, final String name) throws Exception {

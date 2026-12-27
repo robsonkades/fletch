@@ -23,23 +23,15 @@ import java.util.function.Function;
 /**
  * A lazily-decoded XML text or attribute value handed to an {@link XmlBinding}.
  *
- * <p>The instance is a <em>flyweight view</em> over the parse buffer owned by
- * the {@link XmlMappingEngine}: no {@code String} or boxed object exists until an
- * accessor that needs one is called. Integer, boolean, common decimal and common
- * instant forms parse the underlying bytes directly. Additional types and custom
- * text conversions materialise a String only when requested.
+ * <p>Fletch reuses a view over the current value bytes. Read it only inside
+ * {@link XmlBinding#bind} and store the converted result on the draft.
+ * Integer, boolean and common decimal and instant forms can be read directly
+ * from the bytes. {@link #asString()} and {@link #convert} decode text on demand.
  *
- * <p><b>Lifecycle</b>: the value is only valid for the duration of the
- * {@link XmlBinding#bind} call that receives it. Bindings must extract what
- * they need immediately (typically into the draft object); retaining the
- * {@code XmlValue} itself is a programming error.
- *
- * <p><b>Content contract</b>: bindings are only invoked for values that are
- * non-empty after the same whitespace handling the cursor API applies —
- * element text is trimmed and blank text never reaches a binding, so every
- * accessor operates on at least one byte. Absent or blank elements simply
- * leave the draft untouched, preserving the {@code null}-for-absent
- * convention of {@link XmlCursor}.
+ * <p>Element text is trimmed. Missing, empty and blank elements leave the
+ * draft unchanged. Attribute text undergoes XML whitespace normalization
+ * without trimming, so a whitespace-only attribute reaches the binding.
+ * Missing and empty attributes leave the draft unchanged.
  *
  * <p>Conversion failures propagate exactly like the cursor API's converters:
  * malformed numbers throw {@link NumberFormatException}, malformed instants
@@ -143,7 +135,7 @@ public interface XmlValue {
 
     /**
      * Parses the value as a {@link BigDecimal}. Plain decimal notation with up
-     * to eighteen significant digits is built without any intermediate
+     * to eighteen digits is built without any intermediate
      * {@code String} or {@code BigInteger}; longer or exponent forms fall back
      * to the exact {@code BigDecimal} constructor.
      *
@@ -181,6 +173,7 @@ public interface XmlValue {
      * @param type the enum class
      * @return the matching constant
      * @throws IllegalArgumentException if no constant matches
+     * @throws NullPointerException if type is null
      */
     <E extends Enum<E>> E asEnum(Class<E> type);
 }
