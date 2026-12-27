@@ -11,14 +11,17 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class XmlElementXmlTest {
     private static final String ITEM = "<p:item n='>'>  Café\r\n&amp;&#38;<![CDATA[</p:item>]]>"
@@ -36,11 +39,17 @@ class XmlElementXmlTest {
     @Test
     void lexicalSpellingIsIdenticalForLiveAndReplayedElements() {
         assertEquals(ORDER, Xml.extract("<?xml version='1.0'?>\n" + ORDER + "<!--after-->", Xml.elementXml()));
-        assertEquals(List.of(ITEM, "<p:item/>"), Xml.extract(ORDER, doc -> doc.child("order", order -> {
-            assertEquals("<last/>", order.child("last", Xml.elementXml()));
-            assertNull(order.child("missing", Xml.elementXml()));
-            return order.children("p:item", Xml.elementXml());
-        })));
+        assertEquals(
+                List.of(ITEM, "<p:item/>"), Xml.extract(
+                        ORDER, doc -> doc.child(
+                                "order", order -> {
+                                    assertEquals("<last/>", order.child("last", Xml.elementXml()));
+                                    assertNull(order.child("missing", Xml.elementXml()));
+                                    return order.children("p:item", Xml.elementXml());
+                                }
+                        )
+                )
+        );
         assertEquals(List.of(ITEM, "<p:item/>"), Xml.extract(stream(ORDER), ITEMS));
         assertEquals(List.of(), Xml.extract("<order/>", ITEMS));
     }
@@ -57,12 +66,16 @@ class XmlElementXmlTest {
 
     @Test
     void partialCursorReadsStillReturnTheCompleteCurrentElement() {
-        final String result = Xml.extract(ORDER, doc -> doc.child("order", order -> {
-            assertEquals("<last/>", order.child("last", Xml.elementXml()));
-            assertEquals(ORDER, order.elementXml());
-            assertTrue(order.children("p:item", Xml.elementXml()).isEmpty());
-            return order.attribute("xmlns:p", String.class);
-        }));
+        final String result = Xml.extract(
+                ORDER, doc -> doc.child(
+                        "order", order -> {
+                            assertEquals("<last/>", order.child("last", Xml.elementXml()));
+                            assertEquals(ORDER, order.elementXml());
+                            assertTrue(order.children("p:item", Xml.elementXml()).isEmpty());
+                            return order.attribute("xmlns:p", String.class);
+                        }
+                )
+        );
         assertEquals("urn:test", result);
     }
 
@@ -73,27 +86,32 @@ class XmlElementXmlTest {
         String xml;
     }
 
-    private record Item(String sku, int quantity, List<String> adjustments, String xml) {}
+    private record Item(String sku, int quantity, List<String> adjustments, String xml) {
+    }
 
     @Test
     void overlappingGroupCapturesCrossStreamWindowsAndBindBeforeCommit() {
         final XmlMapping<List<Item>> mapping = Xml.mapping(ArrayList<Item>::new)
-                .group("/order/item", ItemDraft::new, (order, item) ->
-                        order.add(new Item(item.sku, item.quantity, List.copyOf(item.adjustments), item.xml)))
-                    .elementXml((item, xml) -> item.xml = xml)
-                    .attr("@sku", (item, v) -> item.sku = v.asString())
-                    .text("quantity", (item, v) -> item.quantity = v.asInt())
-                    .group("adjustment", StringBuilder::new, (item, adj) -> item.adjustments.add(adj.toString()))
-                        .elementXml(StringBuilder::append)
-                    .endGroup()
+                .group(
+                        "/order/item", ItemDraft::new, (order, item) ->
+                                order.add(new Item(item.sku, item.quantity, List.copyOf(item.adjustments), item.xml))
+                )
+                .elementXml((item, xml) -> item.xml = xml)
+                .attr("@sku", (item, v) -> item.sku = v.asString())
+                .text("quantity", (item, v) -> item.quantity = v.asInt())
+                .group("adjustment", StringBuilder::new, (item, adj) -> item.adjustments.add(adj.toString()))
+                .elementXml(StringBuilder::append)
+                .endGroup()
                 .endGroup()
                 .build(List::copyOf);
         final String adjustment = "<adjustment><!--" + "é".repeat(85_000) + "--></adjustment>";
         final String first = "<item sku='A'><quantity>2</quantity>" + adjustment + "<adjustment/></item>";
         final String second = "<item sku='B'/>";
         final String doc = "<order>" + first + second + "</order>";
-        final List<Item> expected = List.of(new Item("A", 2, List.of(adjustment, "<adjustment/>"), first),
-                new Item("B", 0, List.of(), second));
+        final List<Item> expected = List.of(
+                new Item("A", 2, List.of(adjustment, "<adjustment/>"), first),
+                new Item("B", 0, List.of(), second)
+        );
         assertEquals(expected, Xml.extract(stream(doc), mapping));
         assertEquals(expected, Xml.extract(doc, mapping));
     }
@@ -120,14 +138,15 @@ class XmlElementXmlTest {
         final String doc = "<r><group>" + value + "<value /></group><group/></r>";
         final var mapping = Xml.mapping(ArrayList<List<String>>::new)
                 .group("/r/group", ArrayList<String>::new, List::add)
-                    .elementXml("value", List::add)
+                .elementXml("value", List::add)
                 .endGroup()
                 .build(List::copyOf);
         final byte[] bytes = doc.getBytes(StandardCharsets.UTF_8);
         final XmlLimits limits = XmlLimits.builder().maxInputBytes(bytes.length)
                 .maxFragmentBytes(value.getBytes(StandardCharsets.UTF_8).length).build();
         final var input = new ByteArrayInputStream(bytes) {
-            @Override public synchronized int read(final byte[] b, final int off, final int len) {
+            @Override
+            public synchronized int read(final byte[] b, final int off, final int len) {
                 return super.read(b, off, Math.min(len, 7));
             }
         };
@@ -136,18 +155,24 @@ class XmlElementXmlTest {
 
     @Test
     void conflictingBindingsAndForeignGroupPathsFailAtBuildTime() {
-        assertThrows(XmlException.class, () -> Xml.mapping(ArrayList<String>::new)
-                .elementXml("/r/v", List::add).text("/r/v", (d, v) -> d.add(v.asString())).build(List::copyOf));
-        assertThrows(XmlException.class, () -> Xml.mapping(ArrayList<String>::new)
-                .elementXml("/r/g", List::add)
-                .group("/r/g", StringBuilder::new, (d, g) -> d.add(g.toString())).endGroup()
-                .build(List::copyOf));
+        assertThrows(
+                XmlException.class, () -> Xml.mapping(ArrayList<String>::new)
+                        .elementXml("/r/v", List::add).text("/r/v", (d, v) -> d.add(v.asString())).build(List::copyOf)
+        );
+        assertThrows(
+                XmlException.class, () -> Xml.mapping(ArrayList<String>::new)
+                        .elementXml("/r/g", List::add)
+                        .group("/r/g", StringBuilder::new, (d, g) -> d.add(g.toString())).endGroup()
+                        .build(List::copyOf)
+        );
     }
 
     @Test
     void mismatchedAndTruncatedDescendantsFailEvenInsideUnmappedContent() {
-        for (final String broken : List.of("<order><p:item><x><a></b></x></p:item></order>",
-                "<order><p:item><x/>")) {
+        for (final String broken : List.of(
+                "<order><p:item><x><a></b></x></p:item></order>",
+                "<order><p:item><x/>"
+        )) {
             assertThrows(XmlException.class, () -> Xml.extract(broken, Xml.elementXml()));
             assertThrows(XmlException.class, () -> Xml.extract(stream(broken), ITEMS));
         }

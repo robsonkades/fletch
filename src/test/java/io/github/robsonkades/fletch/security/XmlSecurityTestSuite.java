@@ -5,16 +5,6 @@
  */
 package io.github.robsonkades.fletch.security;
 
-import io.github.robsonkades.fletch.Xml;
-import io.github.robsonkades.fletch.XmlException;
-import io.github.robsonkades.fletch.XmlLimits;
-import org.junit.jupiter.api.DynamicTest;
-import org.junit.jupiter.api.Nested;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.TestFactory;
-import org.w3c.dom.Document;
-import org.w3c.dom.NodeList;
-
 import java.io.ByteArrayInputStream;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -24,11 +14,26 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
+import org.w3c.dom.Document;
+import org.w3c.dom.NodeList;
+
+import io.github.robsonkades.fletch.Xml;
+import io.github.robsonkades.fletch.XmlException;
+import io.github.robsonkades.fletch.XmlLimits;
+
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
-/** Offline JUnit contracts. See XML-SECURITY.md for adapter obligations and test boundaries. */
+/**
+ * Offline JUnit contracts. See XML-SECURITY.md for adapter obligations and test boundaries.
+ */
 public class XmlSecurityTestSuite {
     static final int SCALE = scale(System.getProperty("xml.security.scale", "1"));
     static final int INPUT = 2048 * SCALE;
@@ -42,13 +47,17 @@ public class XmlSecurityTestSuite {
 
     private static int scale(String value) {
         int scale = Integer.parseInt(value);
-        if (scale < 1 || scale > 4) throw new IllegalArgumentException("xml.security.scale must be 1..4");
+        if (scale < 1 || scale > 4) {
+            throw new IllegalArgumentException("xml.security.scale must be 1..4");
+        }
         return scale;
     }
 
-    public enum Outcome { ACCEPT, INVALID_XML, FORBIDDEN_FEATURE, LIMIT_EXCEEDED }
+    public enum Outcome {ACCEPT, INVALID_XML, FORBIDDEN_FEATURE, LIMIT_EXCEEDED}
 
-    /** Return only policy outcomes. Configuration failures, I/O and unexpected failures must escape. */
+    /**
+     * Return only policy outcomes. Configuration failures, I/O and unexpected failures must escape.
+     */
     @FunctionalInterface
     public interface Validator {
         Outcome validate(byte[] bytes, XmlLimits limits) throws Exception;
@@ -57,8 +66,11 @@ public class XmlSecurityTestSuite {
     private static Validator fletch(boolean stream) {
         return (bytes, limits) -> {
             try {
-                if (stream) Xml.validate(new ByteArrayInputStream(bytes), limits);
-                else Xml.validate(bytes, limits);
+                if (stream) {
+                    Xml.validate(new ByteArrayInputStream(bytes), limits);
+                } else {
+                    Xml.validate(bytes, limits);
+                }
                 return Outcome.ACCEPT;
             } catch (XmlException failure) {
                 return switch (failure.reason()) {
@@ -82,13 +94,21 @@ public class XmlSecurityTestSuite {
         assertThrows(IllegalArgumentException.class, () -> scale("5"));
     }
 
-    /** Reuse from another JUnit test factory with a trusted, offline validator adapter. */
+    /**
+     * Reuse from another JUnit test factory with a trusted, offline validator adapter.
+     */
     public static Stream<DynamicTest> validationCases(String label, Validator target) {
         List<DynamicTest> cases = new ArrayList<>();
         class Corpus {
             void check(String name, String xml, Outcome expected) {
-                cases.add(dynamicTest(label + " / " + name, () ->
-                        assertEquals(expected, target.validate(xml.getBytes(UTF_8), LIMITS), label + " / " + name)));
+                cases.add(dynamicTest(
+                        label + " / " + name, () ->
+                                assertEquals(
+                                        expected,
+                                        target.validate(xml.getBytes(UTF_8), LIMITS),
+                                        label + " / " + name
+                                )
+                ));
             }
 
             void boundary(String name, int limit, IntFunction<String> generate) {
@@ -98,18 +118,28 @@ public class XmlSecurityTestSuite {
         }
         Corpus corpus = new Corpus();
         forbiddenDocuments().forEach(f -> corpus.check(f.name(), f.xml(), Outcome.FORBIDDEN_FEATURE));
-        corpus.check("inert metadata and literal delimiters",
-                "<?xml-stylesheet href='urn:fixture:style'?><r><![CDATA[<!DOCTYPE r>]]></r>", Outcome.ACCEPT);
+        corpus.check(
+                "inert metadata and literal delimiters",
+                "<?xml-stylesheet href='urn:fixture:style'?><r><![CDATA[<!DOCTYPE r>]]></r>", Outcome.ACCEPT
+        );
         corpus.check("bad trailing content after selected value", "<r><v>ok</v></r><r/>", Outcome.INVALID_XML);
-        corpus.check("duplicate expanded attribute", "<r xmlns:a='u' xmlns:b='u' a:i='1' b:i='2'/>", Outcome.INVALID_XML);
+        corpus.check(
+                "duplicate expanded attribute",
+                "<r xmlns:a='u' xmlns:b='u' a:i='1' b:i='2'/>",
+                Outcome.INVALID_XML
+        );
         corpus.check("unbound prefix", "<a:r/>", Outcome.INVALID_XML);
         corpus.check("XML 1.1 outside profile", "<?xml version='1.1'?><r/>", Outcome.FORBIDDEN_FEATURE);
-        corpus.check("XInclude", "<r xmlns:x='http://www.w3.org/2001/XInclude'>"
-                + "<x:include href='urn:fixture:part'/></r>", Outcome.FORBIDDEN_FEATURE);
+        corpus.check(
+                "XInclude", "<r xmlns:x='http://www.w3.org/2001/XInclude'>"
+                        + "<x:include href='urn:fixture:part'/></r>", Outcome.FORBIDDEN_FEATURE
+        );
         corpus.boundary("depth / stack", DEPTH, n -> "<r>".repeat(n) + "</r>".repeat(n));
         corpus.boundary("attributes", WIDTH, n -> "<r" + sequence(n, i -> " a" + i + "='v'") + "/>");
-        corpus.boundary("namespace declarations", WIDTH,
-                n -> "<r" + sequence(n, i -> " xmlns:n" + i + "='urn:" + i + "'") + "/>");
+        corpus.boundary(
+                "namespace declarations", WIDTH,
+                n -> "<r" + sequence(n, i -> " xmlns:n" + i + "='urn:" + i + "'") + "/>"
+        );
         corpus.boundary("element count", COUNT, n -> "<r>" + "<i/>".repeat(n - 1) + "</r>");
         corpus.boundary("distinct symbols", COUNT, n -> "<r>" + sequence(n - 1, i -> "<n" + i + "/>") + "</r>");
         corpus.boundary("element name", NAME, n -> "<" + "n".repeat(n) + "/>");
@@ -129,7 +159,10 @@ public class XmlSecurityTestSuite {
     }
 
     record Fixture(String name, String xml) {
-        @Override public String toString() { return name; }
+        @Override
+        public String toString() {
+            return name;
+        }
     }
 
     // All identifiers are opaque. Even the local/remote scenarios have no file or network target.
@@ -146,33 +179,44 @@ public class XmlSecurityTestSuite {
                 dtd("cyclic declaration", "<!ENTITY a '&a;'>", "&a;"),
                 dtd("declaration count", sequence(COUNT + 1, i -> "<!ENTITY e" + i + " 'x'>"), ""),
                 dtd("replacement count", "<!ENTITY a '<i/>'>", "&a;".repeat(COUNT + 1)),
-                dtd("linear entity nesting", "<!ENTITY a0 'x'>" + sequence(DEPTH,
-                        i -> "<!ENTITY a" + (i + 1) + " '&a" + i + ";'>"), "&a" + DEPTH + ";"));
+                dtd(
+                        "linear entity nesting", "<!ENTITY a0 'x'>" + sequence(
+                                DEPTH,
+                                i -> "<!ENTITY a" + (i + 1) + " '&a" + i + ";'>"
+                        ), "&a" + DEPTH + ";"
+                )
+        );
     }
 
     private static Fixture dtd(String name, String declarations, String body) {
         return new Fixture(name, "<!DOCTYPE r [" + declarations + "]><r>" + body + "</r>");
     }
 
-    public record Selection(NodeList nodes, boolean exists) {}
+    public record Selection(NodeList nodes, boolean exists) {
+    }
 
     @FunctionalInterface
     public interface DirectoryLookup {
         Selection lookup(Document directory, String id) throws Exception;
     }
 
-    /** Only the unqualified entry owned by "self" may be observed, including via a boolean lookup. */
+    /**
+     * Only the unqualified entry owned by "self" may be observed, including via a boolean lookup.
+     */
     public static Stream<DynamicTest> lookupCases(DirectoryLookup target) {
-        return Stream.of("visible", "private", "foreign", "visible'", "visible\" or true()", "count(*)", "*", "v\u0456sible")
-                .map(id -> dynamicTest("directory / " + id, () -> {
-                    Document doc = ParserChecks.dom(ApplicationChecks.DIRECTORY);
-                    var authorized = doc.getElementsByTagName("entry").item(0);
-                    var result = target.lookup(doc, id);
-                    boolean visible = "visible".equals(id);
-                    assertEquals(visible, result.exists(), id);
-                    assertEquals(visible ? 1 : 0, result.nodes().getLength(), id);
-                    assertSame(visible ? authorized : null, result.nodes().item(0), id);
-                }));
+        return Stream
+                .of("visible", "private", "foreign", "visible'", "visible\" or true()", "count(*)", "*", "v\u0456sible")
+                .map(id -> dynamicTest(
+                        "directory / " + id, () -> {
+                            Document doc = ParserChecks.dom(ApplicationChecks.DIRECTORY);
+                            var authorized = doc.getElementsByTagName("entry").item(0);
+                            var result = target.lookup(doc, id);
+                            boolean visible = "visible".equals(id);
+                            assertEquals(visible, result.exists(), id);
+                            assertEquals(visible ? 1 : 0, result.nodes().getLength(), id);
+                            assertSame(visible ? authorized : null, result.nodes().item(0), id);
+                        }
+                ));
     }
 
     @TestFactory
@@ -180,16 +224,23 @@ public class XmlSecurityTestSuite {
         return lookupCases(ApplicationChecks::lookup);
     }
 
-    @Nested class Parsers extends ParserChecks {}
+    @Nested
+    class Parsers extends ParserChecks {
+    }
+
     @FunctionalInterface
     public interface MessageWriter {
         String write(String value) throws Exception;
     }
 
-    /** The value must round-trip as both the label and the sole text of a message. */
+    /**
+     * The value must round-trip as both the label and the sole text of a message.
+     */
     public static Stream<DynamicTest> constructionCases(MessageWriter writer) {
-        return ApplicationChecks.values().map(f -> dynamicTest(f.name(),
-                () -> ApplicationChecks.assertMessage(writer.write(f.xml()), f.xml())));
+        return ApplicationChecks.values().map(f -> dynamicTest(
+                f.name(),
+                () -> ApplicationChecks.assertMessage(writer.write(f.xml()), f.xml())
+        ));
     }
 
     @TestFactory
@@ -197,16 +248,28 @@ public class XmlSecurityTestSuite {
         return constructionCases(ApplicationChecks::message);
     }
 
-    @Nested class Application extends ApplicationChecks {}
-    @Nested class SchemaAndStylesheets extends PipelineChecks {}
-    @Nested class Signatures extends SignatureChecks {
-        @Override protected String readAmount(Document document, X509Certificate pin) throws Exception {
+    @Nested
+    class Application extends ApplicationChecks {
+    }
+
+    @Nested
+    class SchemaAndStylesheets extends PipelineChecks {
+    }
+
+    @Nested
+    class Signatures extends SignatureChecks {
+        @Override
+        protected String readAmount(Document document, X509Certificate pin) throws Exception {
             return process(document, pin);
         }
 
-        @Override void verifyReason(String reason, SecurityException failure) {
+        @Override
+        void verifyReason(String reason, SecurityException failure) {
             assertEquals(reason, failure.getMessage());
         }
     }
-    @Nested class Integrations extends IntegrationChecks {}
+
+    @Nested
+    class Integrations extends IntegrationChecks {
+    }
 }

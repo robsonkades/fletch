@@ -15,14 +15,6 @@
  */
 package io.github.robsonkades.fletch;
 
-import com.ctc.wstx.stax.WstxInputFactory;
-import org.codehaus.stax2.XMLInputFactory2;
-import org.codehaus.stax2.io.Stax2ByteArraySource;
-import org.junit.jupiter.api.Test;
-
-import javax.xml.stream.XMLStreamConstants;
-import javax.xml.stream.XMLStreamException;
-import javax.xml.stream.XMLStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -33,6 +25,14 @@ import java.util.Random;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
+
+import com.ctc.wstx.stax.WstxInputFactory;
+import org.codehaus.stax2.XMLInputFactory2;
+import org.codehaus.stax2.io.Stax2ByteArraySource;
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -73,7 +73,7 @@ class XmlMappingDifferentialTest {
         final Random rnd = new Random(SEED);
         for (int doc = 0; doc < DOCS; doc++) {
             final boolean latin1 = doc % 5 == 3;
-            final Elem root = genElem(rnd, 0, latin1, new int[] {0});
+            final Elem root = genElem(rnd, 0, latin1, new int[]{0});
             final String xml = serialize(root, rnd, latin1, doc % 7 == 2 && !latin1);
             final byte[] bytes = latin1
                     ? xml.getBytes(StandardCharsets.ISO_8859_1)
@@ -88,15 +88,19 @@ class XmlMappingDifferentialTest {
             final XmlMapping<Map<String, String>> plan = buildPlan(leafPaths, attrPaths);
 
             final int docId = doc;
-            assertEquals(new TreeMap<>(expected), new TreeMap<>(plan.extract(bytes)),
-                    () -> "divergence on generated doc #" + docId + " (seed " + SEED + "):\n" + xml);
+            assertEquals(
+                    new TreeMap<>(expected), new TreeMap<>(plan.extract(bytes)),
+                    () -> "divergence on generated doc #" + docId + " (seed " + SEED + "):\n" + xml
+            );
 
             // The same document dripped through a tiny sliding window must
             // extract identically — every token boundary becomes a refill.
             final Map<String, String> streamed = new XmlMappingEngine<>(plan, 64)
                     .extract(new XmlMappingTest.Drip(bytes, SEED ^ doc));
-            assertEquals(new TreeMap<>(expected), new TreeMap<>(streamed),
-                    () -> "streaming divergence on generated doc #" + docId + " (seed " + SEED + "):\n" + xml);
+            assertEquals(
+                    new TreeMap<>(expected), new TreeMap<>(streamed),
+                    () -> "streaming divergence on generated doc #" + docId + " (seed " + SEED + "):\n" + xml
+            );
         }
     }
 
@@ -115,8 +119,10 @@ class XmlMappingDifferentialTest {
 
     // ------------------------------------------------------------------ Woodstox reference walk
 
-    private static Map<String, String> reference(final byte[] doc, final Set<String> leafPaths,
-                                                  final Set<String> attrPaths) throws XMLStreamException {
+    private static Map<String, String> reference(
+            final byte[] doc, final Set<String> leafPaths,
+            final Set<String> attrPaths
+    ) throws XMLStreamException {
         final Map<String, String> out = new HashMap<>();
         final XMLStreamReader r = ORACLE.createXMLStreamReader(new Stax2ByteArraySource(doc, 0, doc.length));
         final List<StringBuilder> text = new ArrayList<>();
@@ -127,7 +133,9 @@ class XmlMappingDifferentialTest {
             if (e == XMLStreamConstants.START_ELEMENT) {
                 path = path + "/" + r.getLocalName();
                 depth++;
-                if (text.size() < depth) text.add(new StringBuilder());
+                if (text.size() < depth) {
+                    text.add(new StringBuilder());
+                }
                 text.get(depth - 1).setLength(0);
                 for (int i = 0; i < r.getAttributeCount(); i++) {
                     final String key = path + "@" + r.getAttributeLocalName(i);
@@ -142,7 +150,9 @@ class XmlMappingDifferentialTest {
             } else if (e == XMLStreamConstants.END_ELEMENT) {
                 if (leafPaths.contains(path)) {
                     final String value = text.get(depth - 1).toString().strip();
-                    if (!value.isEmpty()) out.put(path, value);
+                    if (!value.isEmpty()) {
+                        out.put(path, value);
+                    }
                 }
                 depth--;
                 path = path.substring(0, path.lastIndexOf('/'));
@@ -164,11 +174,14 @@ class XmlMappingDifferentialTest {
         }
     }
 
-    private record Text(String s) {}
+    private record Text(String s) {
+    }
 
-    private record Cdata(String s) {}
+    private record Cdata(String s) {
+    }
 
-    private record Comment(String s) {}
+    private record Comment(String s) {
+    }
 
     private static final String[] NAMES = {
             "a", "b", "item", "data", "x", "name", "id", "ns:t", "v1", "total"
@@ -179,8 +192,10 @@ class XmlMappingDifferentialTest {
         budget[0]++;
         final int attrs = rnd.nextInt(3);
         for (int i = 0; i < attrs; i++) {
-            e.attrs.putIfAbsent(NAMES[rnd.nextInt(NAMES.length)].replace(':', '_'),
-                    rnd.nextInt(10) == 0 ? "" : genText(rnd, latin1, true));
+            e.attrs.putIfAbsent(
+                    NAMES[rnd.nextInt(NAMES.length)].replace(':', '_'),
+                    rnd.nextInt(10) == 0 ? "" : genText(rnd, latin1, true)
+            );
         }
         final int kids = depth == 0 ? 1 + rnd.nextInt(4) : rnd.nextInt(5);
         for (int i = 0; i < kids; i++) {
@@ -234,13 +249,17 @@ class XmlMappingDifferentialTest {
 
     private static String serialize(final Elem root, final Random rnd, final boolean latin1, final boolean bom) {
         final StringBuilder sb = new StringBuilder();
-        if (bom) sb.append('﻿');
+        if (bom) {
+            sb.append('﻿');
+        }
         if (latin1) {
             sb.append("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n");
         } else if (rnd.nextBoolean()) {
             sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
         }
-        if (rnd.nextInt(4) == 0) sb.append("<!-- prolog -->\n");
+        if (rnd.nextInt(4) == 0) {
+            sb.append("<!-- prolog -->\n");
+        }
         writeElem(root, sb, rnd);
         sb.append('\n');
         return sb.toString();
@@ -316,8 +335,10 @@ class XmlMappingDifferentialTest {
      * leaf (has no element children in any of its occurrences) — the paths a
      * plan may legally bind as text targets.
      */
-    private static void classify(final Elem e, final String parent, final Map<String, Boolean> hasElemChild,
-                                 final Set<String> leafPaths, final Set<String> attrPaths) {
+    private static void classify(
+            final Elem e, final String parent, final Map<String, Boolean> hasElemChild,
+            final Set<String> leafPaths, final Set<String> attrPaths
+    ) {
         final String path = parent + "/" + e.name;
         boolean elemChild = false;
         for (final Object kid : e.kids) {
@@ -342,7 +363,9 @@ class XmlMappingDifferentialTest {
         }
     }
 
-    /** Keeps the combined bound-path count under the plan's 64-field cap. */
+    /**
+     * Keeps the combined bound-path count under the plan's 64-field cap.
+     */
     private static void trim(final Set<String> leafPaths, final Set<String> attrPaths) {
         while (leafPaths.size() + attrPaths.size() > MAX_BOUND_PATHS) {
             if (!attrPaths.isEmpty()) {

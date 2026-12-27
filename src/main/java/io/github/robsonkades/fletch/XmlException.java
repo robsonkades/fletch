@@ -15,18 +15,20 @@
  */
 package io.github.robsonkades.fletch;
 
-
 import java.io.Serial;
 
 /**
- * The single exception type thrown by the Fletch API.
+ * Reports XML scanning, validation, resource limit and stream failures.
  *
- * <p>Covers every failure mode — malformed documents, stream I/O errors and
- * unsupported type conversions — so callers handle one unchecked exception.
+ * <p>Inspect {@link #reason()} to distinguish categories without parsing the
+ * message. Unsupported conversion targets and invalid booleans also produce
+ * this exception. Other conversions can expose exceptions such as
+ * {@link NumberFormatException} or {@link java.time.format.DateTimeParseException}.
+ * Exceptions from application callbacks propagate unchanged.
  *
  * <p>Scanner diagnostics include a byte offset when available. SAX diagnostics
- * during whole-document validation provide a line and column. When the failure originates in an underlying
- * I/O operation, the original exception is preserved as the
+ * can provide a line and column during whole-document validation. An input
+ * failure preserves the original I/O exception as the
  * {@linkplain #getCause() cause}.
  */
 public final class XmlException extends RuntimeException {
@@ -38,13 +40,20 @@ public final class XmlException extends RuntimeException {
      */
     private final Reason reason;
 
+    /**
+     * Records the category at the point where a failure is detected.
+     *
+     * @param reason  category exposed by {@link #reason()}
+     * @param message diagnostic with location when available
+     * @param cause   underlying failure, or {@code null} for a scanner diagnostic
+     */
     XmlException(final Reason reason, final String message, final Throwable cause) {
         super(message, cause);
         this.reason = reason;
     }
 
     /**
-     * Creates an exception wrapping an underlying parser or I/O failure.
+     * Wraps a failure with category {@link Reason#OTHER}.
      *
      * @param message description of the failed operation
      * @param cause   the underlying exception
@@ -54,8 +63,7 @@ public final class XmlException extends RuntimeException {
     }
 
     /**
-     * Creates an exception for a failure detected by Fletch itself
-     * (contract violations, unsupported conversions).
+     * Creates an unclassified failure with category {@link Reason#OTHER}.
      *
      * @param message description of the failure
      */
@@ -67,14 +75,14 @@ public final class XmlException extends RuntimeException {
     /**
      * Identifies the failure without parsing the diagnostic message.
      *
-     * @return the failure category, or OTHER for unclassified errors
+     * @return the failure category, or {@link Reason#OTHER} for unclassified errors
      */
     public Reason reason() {
         return reason == null ? Reason.OTHER : reason;
     }
 
     /**
-     * Machine-readable failure categories for whole-document validation.
+     * Machine-readable categories used by the scanner and whole-document validator.
      */
     public enum Reason {
         /**

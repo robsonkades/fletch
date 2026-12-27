@@ -15,15 +15,15 @@
  */
 package io.github.robsonkades.fletch;
 
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-
-import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -37,9 +37,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class TypeConverterTest {
 
-    enum Status { ACTIVE, INACTIVE }
+    enum Status {ACTIVE, INACTIVE}
 
-    /** Converts {@code text} through a span surrounded by digit guard bytes. */
+    /**
+     * Converts {@code text} through a span surrounded by digit guard bytes.
+     */
     private static <T> T convert(final String text, final Class<T> type) {
         final byte[] b = ("77" + text + "77").getBytes(StandardCharsets.UTF_8);
         return TypeConverter.convert(b, 2, b.length - 2, type);
@@ -108,21 +110,25 @@ class TypeConverterTest {
     @ParameterizedTest
     @CsvSource({"yes", "no", "2", "T"})
     void rejectsInvalidBooleanText(String text) {
-        XmlException e = assertThrows(XmlException.class,
-                () -> convert(text, Boolean.class));
+        XmlException e = assertThrows(
+                XmlException.class,
+                () -> convert(text, Boolean.class)
+        );
 
         assertEquals("Invalid boolean value", e.getMessage());
     }
 
     @Test
     void convertsIso8601Instants() {
-        assertEquals(Instant.parse("2026-01-15T10:30:00Z"),
-                convert("2026-01-15T10:30:00Z", Instant.class));
+        assertEquals(
+                Instant.parse("2026-01-15T10:30:00Z"),
+                convert("2026-01-15T10:30:00Z", Instant.class)
+        );
     }
 
     @Test
     void instantVariantsMatchTheJdkParser() {
-        for (final String text : new String[] {
+        for (final String text : new String[]{
                 "2026-01-15T10:30:00.123456789Z",
                 "2026-01-15T10:30:00+05:30",
                 "2026-01-15T10:30:00.5-03:00",
@@ -156,8 +162,10 @@ class TypeConverterTest {
     @Test
     @DisplayName("unsupported target types fail fast with XmlException")
     void rejectsUnsupportedTypes() {
-        XmlException e = assertThrows(XmlException.class,
-                () -> convert("value", Object.class));
+        XmlException e = assertThrows(
+                XmlException.class,
+                () -> convert("value", Object.class)
+        );
 
         assertTrue(e.getMessage().contains("java.lang.Object"));
     }

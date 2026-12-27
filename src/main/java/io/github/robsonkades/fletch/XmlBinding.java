@@ -18,13 +18,16 @@ package io.github.robsonkades.fletch;
 /**
  * Receives one extracted value and stores it on the caller's draft object.
  *
- * <p>Bindings are registered per path on an {@link XmlMapping.Builder} and are
- * invoked by the engine each time the path produces a non-empty value, in
- * document order. A binding must consume the {@link XmlValue} immediately —
- * the value is a reusable view that becomes invalid when the binding returns.
+ * <p>Register bindings on an {@link XmlMapping.Builder} or a
+ * {@link XmlMapping.GroupBuilder}. A text binding runs for non-blank text
+ * after trimming. An attribute binding runs for non-empty values, including
+ * whitespace. A {@code firstOf} binding runs at most once per document or
+ * group occurrence. Missing values leave the draft unchanged.
  *
- * <p>Bindings are stateless lambdas; define them inline in the mapping builder
- * and share the compiled mapping freely across threads.
+ * <p>Read the {@link XmlValue} inside the callback and retain only the
+ * converted result. Keep mutable state on the draft so that multiple workers
+ * can share a mapping. A binding may run before a later parse or input error.
+ * Side effects outside the draft are not rolled back.
  *
  * @param <D> the draft type the mapping accumulates into
  */
@@ -32,7 +35,8 @@ package io.github.robsonkades.fletch;
 public interface XmlBinding<D> {
 
     /**
-     * Stores {@code value} on {@code draft}.
+     * Applies this binding synchronously to the current draft. An exception
+     * from the binding aborts extraction and propagates to the caller.
      *
      * @param draft the draft object being filled for the current document
      *              (or the current group instance for group-scoped bindings)

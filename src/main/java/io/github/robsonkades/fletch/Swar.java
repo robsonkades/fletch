@@ -20,17 +20,13 @@ import java.lang.invoke.VarHandle;
 import java.nio.ByteOrder;
 
 /**
- * SWAR (SIMD-within-a-register) byte-scanning primitives for the mapping engine.
+ * Scans byte ranges using SIMD within a register (SWAR). The scanner reads
+ * up to eight bytes at a time through a little-endian {@code long} view.
+ * All search ranges include the first index and exclude the end index.
  *
- * <p>All word tricks used by the engine are confined to this class. The scans
- * process eight bytes per iteration using an unaligned little-endian
- * {@code long} view over the buffer — portable JDK 9+ behavior, no incubator
- * modules, measured at multi-GB/s on commodity hardware.
- *
- * <p>The zero-byte detection identity used throughout:
- * {@code (w - 0x0101…) & ~w & 0x8080…} has the high bit set in every byte of
- * {@code w} that is zero, so XOR-ing the word with a repeated search pattern
- * first turns "find byte" into "find zero".
+ * <p>To find a delimiter, the scan XORs each word with a repeated target
+ * byte. A zero byte then marks a match. Masking the final word prevents
+ * bytes beyond the requested range from contributing a hit.
  */
 final class Swar {
 
@@ -44,7 +40,14 @@ final class Swar {
     }
 
     /**
-     * Skips printable ASCII except ']', which may begin a forbidden XML text delimiter.
+     * Skips ASCII bytes that need no further XML character checks. A closing
+     * bracket can start a forbidden {@code ]]>} sequence.
+     *
+     * @param b    input bytes
+     * @param from inclusive start index
+     * @param to   exclusive end index
+     * @return index of the first control byte below space, non-ASCII byte or closing bracket,
+     *         or {@code to} if none is present
      */
     static int asciiEnd(final byte[] b, int from, final int to) {
         for (; from + 8 <= to; from += 8) {
@@ -52,7 +55,9 @@ final class Swar {
             final long brackets = w ^ (ONES * ']');
             final long sensitive = (w | ((w - ONES * 0x20) & ~w)
                     | ((brackets - ONES) & ~brackets)) & HIGHS;
-            if (sensitive != 0) return from + (Long.numberOfTrailingZeros(sensitive) >>> 3);
+            if (sensitive != 0) {
+                return from + (Long.numberOfTrailingZeros(sensitive) >>> 3);
+            }
         }
         final int remaining = to - from;
         if (remaining > 0 && from + 8 <= b.length) {
@@ -62,7 +67,9 @@ final class Swar {
                     | ((brackets - ONES) & ~brackets)) & HIGHS & ((1L << (remaining << 3)) - 1);
             return sensitive == 0 ? to : from + (Long.numberOfTrailingZeros(sensitive) >>> 3);
         }
-        while (from < to && b[from] >= 0x20 && b[from] != ']') from++;
+        while (from < to && b[from] >= 0x20 && b[from] != ']') {
+            from++;
+        }
         return from;
     }
 
@@ -75,13 +82,21 @@ final class Swar {
      * never report a hit — so sub-word spans (short values, short names)
      * cost one load instead of a byte loop. The scalar loop remains as the
      * array-edge fallback.
+     *
+     * @param b      input bytes
+     * @param from   inclusive start index
+     * @param to     exclusive end index
+     * @param target ASCII delimiter
+     * @return first matching index, or {@code -1} if absent
      */
     static int memchr(final byte[] b, int from, final int to, final int target) {
         final long pat = ONES * (target & 0xFF);
         for (; from + 8 <= to; from += 8) {
             final long w = (long) LONGS.get(b, from) ^ pat;
             final long m = (w - ONES) & ~w & HIGHS;
-            if (m != 0) return from + (Long.numberOfTrailingZeros(m) >>> 3);
+            if (m != 0) {
+                return from + (Long.numberOfTrailingZeros(m) >>> 3);
+            }
         }
         final int rem = to - from;
         if (rem > 0 && from + 8 <= b.length) {
@@ -90,14 +105,22 @@ final class Swar {
             return m != 0 ? from + (Long.numberOfTrailingZeros(m) >>> 3) : -1;
         }
         for (; from < to; from++) {
-            if (b[from] == target) return from;
+            if (b[from] == target) {
+                return from;
+            }
         }
         return -1;
     }
 
     /**
-     * Returns the index of the first occurrence of {@code t1} or {@code t2}
-     * in {@code b[from, to)}, or {@code -1} when neither is present.
+     * Finds the earliest of two ASCII delimiters in one scan.
+     *
+     * @param b    input bytes
+     * @param from inclusive start index
+     * @param to   exclusive end index
+     * @param t1   first delimiter
+     * @param t2   second delimiter
+     * @return first matching index, or {@code -1} if none is present
      */
     static int memchr2(final byte[] b, int from, final int to, final int t1, final int t2) {
         final long p1 = ONES * (t1 & 0xFF);
@@ -107,7 +130,9 @@ final class Swar {
             final long x1 = w ^ p1;
             final long x2 = w ^ p2;
             final long m = (((x1 - ONES) & ~x1) | ((x2 - ONES) & ~x2)) & HIGHS;
-            if (m != 0) return from + (Long.numberOfTrailingZeros(m) >>> 3);
+            if (m != 0) {
+                return from + (Long.numberOfTrailingZeros(m) >>> 3);
+            }
         }
         final int rem = to - from;
         if (rem > 0 && from + 8 <= b.length) {
@@ -119,14 +144,23 @@ final class Swar {
             return m != 0 ? from + (Long.numberOfTrailingZeros(m) >>> 3) : -1;
         }
         for (; from < to; from++) {
-            if (b[from] == t1 || b[from] == t2) return from;
+            if (b[from] == t1 || b[from] == t2) {
+                return from;
+            }
         }
         return -1;
     }
 
     /**
-     * Returns the index of the first occurrence of {@code t1}, {@code t2} or
-     * {@code t3} in {@code b[from, to)}, or {@code -1} when none is present.
+     * Finds the earliest of three ASCII delimiters in one scan.
+     *
+     * @param b    input bytes
+     * @param from inclusive start index
+     * @param to   exclusive end index
+     * @param t1   first delimiter
+     * @param t2   second delimiter
+     * @param t3   third delimiter
+     * @return first matching index, or {@code -1} if none is present
      */
     static int memchr3(final byte[] b, int from, final int to, final int t1, final int t2, final int t3) {
         final long p1 = ONES * (t1 & 0xFF);
@@ -138,7 +172,9 @@ final class Swar {
             final long x2 = w ^ p2;
             final long x3 = w ^ p3;
             final long m = (((x1 - ONES) & ~x1) | ((x2 - ONES) & ~x2) | ((x3 - ONES) & ~x3)) & HIGHS;
-            if (m != 0) return from + (Long.numberOfTrailingZeros(m) >>> 3);
+            if (m != 0) {
+                return from + (Long.numberOfTrailingZeros(m) >>> 3);
+            }
         }
         final int rem = to - from;
         if (rem > 0 && from + 8 <= b.length) {
@@ -152,7 +188,9 @@ final class Swar {
         }
         for (; from < to; from++) {
             final byte c = b[from];
-            if (c == t1 || c == t2 || c == t3) return from;
+            if (c == t1 || c == t2 || c == t3) {
+                return from;
+            }
         }
         return -1;
     }
@@ -167,6 +205,11 @@ final class Swar {
      * down to {@code len} — bytes past the name stay inside the array and the
      * mask keeps them out of the hash, so both paths produce identical values
      * for identical bytes. The byte loops remain as the array-edge fallback.
+     *
+     * @param b   buffer containing the name or value
+     * @param off first byte of the range
+     * @param len total number of bytes in the range
+     * @return hash used to select candidates for a full comparison
      */
     static long hash(final byte[] b, final int off, final int len) {
         if (off + 16 <= b.length) {

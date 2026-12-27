@@ -5,27 +5,33 @@
  */
 package io.github.robsonkades.fletch.security;
 
-import org.junit.jupiter.api.Test;
-import org.w3c.dom.Document;
-import org.w3c.dom.Node;
-import org.w3c.dom.NodeList;
-
+import java.io.StringWriter;
+import java.text.Normalizer;
+import java.util.stream.Stream;
 import javax.xml.XMLConstants;
 import javax.xml.namespace.QName;
 import javax.xml.stream.XMLOutputFactory;
 import javax.xml.xpath.XPathConstants;
 import javax.xml.xpath.XPathFactory;
-import java.io.StringWriter;
-import java.text.Normalizer;
-import java.util.stream.Stream;
+
+import org.junit.jupiter.api.Test;
+import org.w3c.dom.Document;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
 
 import static io.github.robsonkades.fletch.security.ParserChecks.dom;
-import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.*;
-import static org.junit.jupiter.api.Assertions.*;
+import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.COUNT;
+import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.Fixture;
+import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.Selection;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class ApplicationChecks {
     static Stream<Fixture> values() {
-        return Stream.of(new Fixture("plain text", "ordinary"),
+        return Stream.of(
+                new Fixture("plain text", "ordinary"),
                 new Fixture("element", "<role>other</role>"),
                 new Fixture("attribute", "\" flag=\"extra"),
                 new Fixture("namespace", "' xmlns='urn:other"),
@@ -33,7 +39,8 @@ class ApplicationChecks {
                 new Fixture("comment delimiter", "-->"),
                 new Fixture("processing instruction", "<?note test?>"),
                 new Fixture("structure", "</message><message>"),
-                new Fixture("literal references", "A&B &#65; &amp;"));
+                new Fixture("literal references", "A&B &#65; &amp;")
+        );
     }
 
     static String message(String value) throws Exception {
@@ -91,13 +98,19 @@ class ApplicationChecks {
         factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
         var xpath = factory.newXPath();
         xpath.setXPathVariableResolver(name -> {
-            if (OWNER.equals(name)) return "self";
-            if (ID.equals(name)) return id;
+            if (OWNER.equals(name)) {
+                return "self";
+            }
+            if (ID.equals(name)) {
+                return id;
+            }
             throw new IllegalArgumentException("Unexpected variable");
         });
         var expression = xpath.compile(query);
-        return new Selection((NodeList) expression.evaluate(document, XPathConstants.NODESET),
-                (Boolean) expression.evaluate(document, XPathConstants.BOOLEAN));
+        return new Selection(
+                (NodeList) expression.evaluate(document, XPathConstants.NODESET),
+                (Boolean) expression.evaluate(document, XPathConstants.BOOLEAN)
+        );
     }
 
     static Selection lookup(Document directory, String id) throws Exception {

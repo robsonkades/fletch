@@ -12,22 +12,26 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.atomic.AtomicReferenceArray;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class XmlEngineLifecycleTest {
 
@@ -50,7 +54,10 @@ class XmlEngineLifecycleTest {
     void failedInitialReadsReleaseTheSourceInBothEngines() {
         final IOException failure = new IOException("broken stream");
         final InputStream input = new InputStream() {
-            @Override public int read() throws IOException { throw failure; }
+            @Override
+            public int read() throws IOException {
+                throw failure;
+            }
         };
         final XmlMappingEngine<Integer> mapping = mapping().newEngine();
         assertSame(failure, assertThrows(XmlException.class, () -> mapping.extract(input)).getCause());
@@ -67,13 +74,19 @@ class XmlEngineLifecycleTest {
     void failedBindingsReleaseTheSourceAndDrafts() throws Exception {
         final IllegalStateException failure = new IllegalStateException("broken binding");
         final XmlMapping<Void> plan = Xml.mapping(Object::new)
-                .text("/r/v", (d, v) -> { throw failure; }).build(d -> null);
-        assertSame(failure, assertThrows(IllegalStateException.class,
-                () -> Xml.extract("<r><v>ok</v></r>", plan)));
+                .text("/r/v", (d, v) -> {throw failure;}).build(d -> null);
+        assertSame(
+                failure, assertThrows(
+                        IllegalStateException.class,
+                        () -> Xml.extract("<r><v>ok</v></r>", plan)
+                )
+        );
         final XmlMappingEngine<?> engine = pooled(plan);
         assertReleased(engine);
         assertNull(field(field(engine, "val"), "a"));
-        for (Object draft : (Object[]) field(engine, "drafts")) assertNull(draft);
+        for (Object draft : (Object[]) field(engine, "drafts")) {
+            assertNull(draft);
+        }
     }
 
     @Test
@@ -82,17 +95,22 @@ class XmlEngineLifecycleTest {
         final byte[] xml = ("<r><v>" + "x".repeat(2 * 1024 * 1024) + "</v></r>")
                 .getBytes(StandardCharsets.UTF_8);
         assertEquals(2 * 1024 * 1024, Xml.extract(new ByteArrayInputStream(xml), plan));
-        assertNull(pooled(plan).io, "large windows must be dropped before pooling");
-        assertEquals(2, Xml.extract(new ByteArrayInputStream("<r><v>ok</v></r>".getBytes(StandardCharsets.UTF_8)), plan));
+        assertEquals(1 << 20, pooled(plan).io.length, "retain only the bounded predecessor of the large window");
+        assertEquals(
+                2,
+                Xml.extract(new ByteArrayInputStream("<r><v>ok</v></r>".getBytes(StandardCharsets.UTF_8)), plan)
+        );
     }
 
     @Test
     void reentrantUseOfTheSameMappingPreservesTheOuterValue() {
         final AtomicReference<XmlMapping<Integer>> reference = new AtomicReference<>();
-        final XmlMapping<Integer> plan = Xml.mapping(() -> new int[1]).text("/r/v", (d, v) -> {
-            final int nested = v.asInt() == 0 ? 7 : Xml.extract("<r><v>0</v></r>", reference.get());
-            d[0] = nested + v.asInt();
-        }).build(d -> d[0]);
+        final XmlMapping<Integer> plan = Xml.mapping(() -> new int[1]).text(
+                "/r/v", (d, v) -> {
+                    final int nested = v.asInt() == 0 ? 7 : Xml.extract("<r><v>0</v></r>", reference.get());
+                    d[0] = nested + v.asInt();
+                }
+        ).build(d -> d[0]);
         reference.set(plan);
         assertEquals(12, Xml.extract("<r><v>5</v></r>", plan));
         assertEquals(16, Xml.extract("<r><v>9</v></r>", plan));
@@ -114,7 +132,9 @@ class XmlEngineLifecycleTest {
                     }
                 }));
             }
-            for (Future<?> job : jobs) job.get(10, TimeUnit.SECONDS);
+            for (Future<?> job : jobs) {
+                job.get(10, TimeUnit.SECONDS);
+            }
         } finally {
             workers.shutdownNow();
             assertTrue(workers.awaitTermination(10, TimeUnit.SECONDS));

@@ -1,14 +1,18 @@
 package demo;
 
 import demo.generated.NfeCode;
+
 import io.github.robsonkades.fletch.Xml;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class NfeCodegenTest {
@@ -16,11 +20,14 @@ class NfeCodegenTest {
     void originalFixtureIsUnchanged() throws Exception {
         final byte[] bytes = NfeFixture.load(1);
         assertEquals(7112, bytes.length);
-        assertEquals("14dce332766140d019ea7bde3fad46d69e73a9bbbf8f40f0d7c94980816000b5",
-                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
+        assertEquals(
+                "14dce332766140d019ea7bde3fad46d69e73a9bbbf8f40f0d7c94980816000b5",
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        );
     }
 
-    @ParameterizedTest @ValueSource(ints = {1, 50, 500})
+    @ParameterizedTest
+    @ValueSource(ints = {1, 50, 500})
     void completeModelMatchesIndependentOracleAcrossInputsAndSessions(final int items) throws Exception {
         final byte[] document = NfeFixture.load(items);
         final var expected = NfeFixture.expected(document);
@@ -43,7 +50,8 @@ class NfeCodegenTest {
         assertEquals(expected, benchmark.generated());
     }
 
-    @ParameterizedTest @ValueSource(strings = {"CPF", "CNPJ", "idEstrangeiro", "missing"})
+    @ParameterizedTest
+    @ValueSource(strings = {"CPF", "CNPJ", "idEstrangeiro", "missing"})
     void alternativesAndOptionalFieldsSurviveReorderedInput(final String choice) throws Exception {
         final String tax = choice.equals("missing") ? "" : "<" + choice + ">123456</" + choice + ">";
         final String document = """

@@ -16,18 +16,18 @@
 package io.github.robsonkades.fletch;
 
 /**
- * Declarative, composable extractor for a scoped XML element.
+ * Maps a document or one selected element to an application value.
  *
- * <p>An extractor receives an {@link XmlCursor} positioned at the
- * start tag of the element to read. It may call {@code child},
- * {@code children}, {@code value}, {@code firstOf} and {@code attribute} on
- * the cursor in any combination and in any order. The framework guarantees the
- * cursor is drained back to the element boundary after the extractor returns,
- * so callers never manage depth bookkeeping and an extractor may read any
- * subset of an element's content.
+ * <p>When passed directly to {@link Xml#extract(String, XmlExtractor)}, the
+ * extractor receives an outer cursor positioned before the root. Extractors
+ * passed to {@link XmlCursor#child}, {@link XmlCursor#children} or
+ * {@link XmlMapping.Builder#element} receive a cursor on the selected element.
+ * Read just the fields you need in any order. Fletch handles navigation back
+ * to the parent after a nested extractor returns.
  *
- * <p>Extractors are stateless lambdas — define them as {@code static final}
- * constants and reuse them freely across threads. They compose naturally:
+ * <p>Use the cursor only inside the callback. Stateless extractors can be
+ * shared across threads when their converters and other callbacks are also
+ * safe to invoke concurrently.
  *
  * <pre>{@code
  * record Address(String city, String zip) {}
@@ -48,9 +48,9 @@ package io.github.robsonkades.fletch;
 public interface XmlExtractor<T> {
 
     /**
-     * Extracts a value from the element the cursor is positioned at.
+     * Reads a value from the current scope. Application exceptions propagate to the caller.
      *
-     * @param cursor cursor positioned at the element's start tag
+     * @param cursor document or element cursor valid for this invocation
      * @return the extracted value; {@code null} is a legal result
      */
     T extract(XmlCursor cursor);

@@ -60,6 +60,12 @@ public final class XmlMappingSession<T> implements AutoCloseable {
     private XmlMappingEngine<T> engine;
     private boolean extracting;
 
+    /**
+     * Reserves a dedicated engine and assigns ownership to the current thread.
+     *
+     * @param mapping compiled mapping to run for each input
+     * @param limits  fixed budgets applied independently to each document
+     */
     XmlMappingSession(final XmlMapping<T> mapping, final XmlLimits limits) {
         this.limits = limits;
         this.engine = mapping.newEngine();
@@ -107,10 +113,11 @@ public final class XmlMappingSession<T> implements AutoCloseable {
 
     /**
      * Extracts synchronously from a borrowed stream, which is never closed here.
-     * UTF-8 and US-ASCII use a sliding window; ISO-8859-1 and UTF-16 are buffered
-     * and transcoded. Early exit can leave unread content, and read-ahead can
-     * consume bytes past the last selected value. The stream position is not a
-     * document-framing contract. See {@link XmlLimits#maxInputBytes()}.
+     * All supported encodings use a sliding window. Bindings may run before
+     * a later error. Early exit can leave unread UTF-8 or US-ASCII input,
+     * while ISO-8859-1 and UTF-16 streams finish transcoding before returning.
+     * Read-ahead may consume bytes past the final match. Avoid relying on the
+     * stream position for framing. See {@link XmlLimits#maxInputBytes()}.
      *
      * @param xml encoded XML stream owned by the caller
      * @return the finisher's result, possibly null
@@ -138,15 +145,21 @@ public final class XmlMappingSession<T> implements AutoCloseable {
     @Override
     public void close() {
         checkOwner();
-        if (extracting) throw new IllegalStateException("Cannot close a session during extraction");
+        if (extracting) {
+            throw new IllegalStateException("Cannot close a session during extraction");
+        }
         engine = null;
     }
 
     private XmlMappingEngine<T> begin() {
         checkOwner();
         final XmlMappingEngine<T> current = engine;
-        if (current == null) throw new IllegalStateException("Session is closed");
-        if (extracting) throw new IllegalStateException("Session is already extracting");
+        if (current == null) {
+            throw new IllegalStateException("Session is closed");
+        }
+        if (extracting) {
+            throw new IllegalStateException("Session is already extracting");
+        }
         extracting = true;
         current.limits = limits;
         return current;

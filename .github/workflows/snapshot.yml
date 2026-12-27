@@ -1,0 +1,87 @@
+name: Publish snapshot
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: fletch-snapshots
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/master' && github.repository == 'robsonkades/fletch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the development version
+        id: check
+        run: |
+          version=$(python3 -c 'import xml.etree.ElementTree as ET; print(ET.parse("pom.xml").findtext("{*}version"))')
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-SNAPSHOT$ ]]; then
+            echo "::error::Expected a development version ending in -SNAPSHOT."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Verify all modules
+        run: mvn -B -ntp -f codegen/pom.xml clean verify -Dgpg.skip=true
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        id: upload
+        with:
+          name: snapshot-core-${{ github.run_attempt }}
+          path: |
+            pom.xml
+            target/fletch-${{ steps.check.outputs.version }}.jar
+            target/fletch-${{ steps.check.outputs.version }}-sources.jar
+            target/fletch-${{ steps.check.outputs.version }}-javadoc.jar
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          server-id: central-snapshots
+          server-username-env-var: CENTRAL_USERNAME
+          server-password-env-var: CENTRAL_PASSWORD
+          mvn-server-repository-origins: 'central-snapshots:https://central.sonatype.com'
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+
+      # Run outside the checkout so the publishing job never executes the project build.
+      - name: Publish the verified core to Central Portal Snapshots
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+        run: |
+          : "${CENTRAL_USERNAME:?}" "${CENTRAL_PASSWORD:?}"
+          base="verified/target/fletch-$VERSION"
+          mvn -B -ntp org.apache.maven.plugins:maven-deploy-plugin:3.2.0:deploy-file \
+            -DrepositoryId=central-snapshots -Durl=https://central.sonatype.com/repository/maven-snapshots/ \
+            -DpomFile=verified/pom.xml "-Dfile=$base.jar" "-Dsources=$base-sources.jar" "-Djavadoc=$base-javadoc.jar"

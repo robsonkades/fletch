@@ -42,11 +42,20 @@ public abstract class XmlMappingCode {
      * Initializes the generated program with its expected layout fingerprint.
      *
      * @param fingerprint SHA-256 layout fingerprint produced by the matching generator
+     * @throws NullPointerException if the fingerprint is null
      */
     protected XmlMappingCode(final String fingerprint) {
         this.fingerprint = Objects.requireNonNull(fingerprint, "fingerprint");
     }
 
+    /**
+     * Computes the layout identifier used by the generator and {@link #bind}.
+     * The identifier covers the packed names, state and field assignments and
+     * lookup tables. Callbacks and their captured data remain runtime choices.
+     *
+     * @param mapping definition whose compiled layout identifies the program
+     * @return the hexadecimal SHA-256 digest of the versioned layout
+     */
     static String fingerprint(final XmlMapping<?> mapping) {
         final MessageDigest digest;
         try {
@@ -70,7 +79,9 @@ public abstract class XmlMappingCode {
         ints(digest, mapping.stateNameOff);
         ints(digest, mapping.stateNameLen);
         ints(digest, mapping.stateText);
-        if (mapping.stateFragment != null) ints(digest, mapping.stateFragment);
+        if (mapping.stateFragment != null) {
+            ints(digest, mapping.stateFragment);
+        }
         ints(digest, mapping.stateGroup);
         number(digest, mapping.bindings.length);
         number(digest, mapping.blob.length);
@@ -80,7 +91,9 @@ public abstract class XmlMappingCode {
 
     private static void ints(final MessageDigest digest, final int[] values) {
         number(digest, values.length);
-        for (final int value : values) number(digest, value);
+        for (final int value : values) {
+            number(digest, value);
+        }
     }
 
     private static void longs(final MessageDigest digest, final long[] values) {

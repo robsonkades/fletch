@@ -13,9 +13,9 @@
 package io.github.robsonkades.fletch;
 
 /**
- * Immutable resource limits for one extraction, safe to share across threads.
- * Pass them to {@link Xml#extract(byte[], XmlLimits, XmlMapping)} or the
- * corresponding cursor, string or stream overload.
+ * Immutable resource limits shared by extraction and whole-document validation.
+ * Each call starts with fresh counters. Extraction uses {@link #defaults()}
+ * and validation uses {@link #untrustedInput()} unless given explicit limits.
  *
  * <pre>{@code
  * XmlLimits limits = XmlLimits.builder()
@@ -32,13 +32,17 @@ package io.github.robsonkades.fletch;
  * <p>Limits apply to the input and structure actually consumed by extraction;
  * they do not turn selective extraction into whole-document validation. Depth,
  * element counts, start-tag names and attributes include skipped subtrees.
- * Selected text includes nested text and CDATA; ignored text is not measured.
- * A cursor replay does not count an element twice. Limit violations throw
- * {@link XmlException} before the offending value or element reaches a callback.
- * Earlier callbacks may already have run; extraction is not transactional.
+ * Extraction counts text and CDATA within each selected value. In
+ * {@link Xml#validate(byte[], XmlLimits) validation}, the text budget covers
+ * the entire root including descendant text. Each attribute has its own
+ * text budget. A cursor replay does not count an element twice.
+ *
+ * <p>Limit violations raise {@link XmlException}. Earlier callbacks may
+ * already have run. Capturing an element with {@link XmlCursor#elementXml()}
+ * or {@link XmlMapping.Builder#element} also applies {@link #maxFragmentBytes()}.
  *
  * <p>The defaults preserve the existing resource ceilings: 16 MiB per text or
- * attribute value and 1,024 attributes per element, with no additional input,
+ * attribute value, 16 MiB per fragment and 1,024 attributes per element, with no additional input,
  * depth, element-count or name-length limit. Independent implementation ceilings
  * still apply: buffered documents must fit a Java array, and streaming token
  * windows and copied open-name scratch are capped at 16 MiB. These limits do not
@@ -55,12 +59,19 @@ public final class XmlLimits {
             .maxTextBytes(1024 * 1024)
             .build();
 
+    /** Original input byte budget. See {@link #maxInputBytes()}. */
     final long maxInputBytes;
+    /** Maximum depth, with the root at one. See {@link #maxDepth()}. */
     final int maxDepth;
+    /** Maximum number of distinct start tags. See {@link #maxElements()}. */
     final long maxElements;
+    /** UTF-8 budget for a single raw name. See {@link #maxNameBytes()}. */
     final int maxNameBytes;
+    /** Attribute count ceiling for a single start tag. See {@link #maxAttributesPerElement()}. */
     final int maxAttributesPerElement;
+    /** Raw text or attribute budget in UTF-8 bytes. See {@link #maxTextBytes()}. */
     final int maxTextBytes;
+    /** UTF-8 budget for an entire captured element. See {@link #maxFragmentBytes()}. */
     final int maxFragmentBytes;
 
     private XmlLimits(final Builder builder) {
@@ -85,7 +96,7 @@ public final class XmlLimits {
     /**
      * Returns the default profile for whole-document validation. It allows 2 MiB of
      * original input, depth 64, 20,000 elements, 256 UTF-8 bytes per name,
-     * 64 attributes per element and 1 MiB of text.
+     * 64 attributes per element and 1 MiB of text. The fragment limit remains 16 MiB.
      *
      * @return shared immutable limits suitable as a starting point for untrusted documents
      */
@@ -104,15 +115,15 @@ public final class XmlLimits {
 
     /**
      * Returns the maximum original input size, in bytes, including a BOM or
-     * encoding declaration. Strings are measured as their UTF-8 encoding before
-     * allocating that encoding. Legacy byte encodings are measured before
-     * transcoding; their UTF-8 representation can be larger.
+     * encoding declaration. Strings count UTF-8 bytes. Legacy byte encodings
+     * count original bytes before transcoding. Their UTF-8 size can be larger.
      *
      * <p>Arrays and strings are checked in full, even with early exit. Streams
      * are limited as they are read, including read-ahead. If parsing needs more
      * input at the limit, one extra byte may be consumed to distinguish EOF from
-     * oversized input. Early exit need not read or check the remainder. Cursor
-     * streams and legacy-encoded mapping streams are always read in full.
+     * oversized input. UTF-8 and US-ASCII mappings can exit early. Document
+     * cursors and ISO-8859-1 or UTF-16 mappings consume the stream before
+     * returning successfully. Bindings may run before a later stream error.
      *
      * @return the input byte limit; {@link Long#MAX_VALUE} adds no limit
      */
@@ -163,7 +174,8 @@ public final class XmlLimits {
      * Returns the maximum UTF-8 content bytes per selected text value or per
      * attribute in any scanned start tag. Bytes are counted before entity
      * decoding, whitespace normalization and trimming. Text and CDATA runs
-     * within a selected value count together; markup itself does not count.
+     * within a selected value count together. During validation, all text
+     * and CDATA within the root count toward one total. Markup is excluded.
      *
      * @return the content byte limit
      */
@@ -173,6 +185,9 @@ public final class XmlLimits {
 
     /**
      * Returns the maximum UTF-8 size of one captured element, including its tags.
+     * The same budget applies to literal XML and {@link XmlMapping.Builder#element}
+     * captures. Nested markup and unchanged entity spellings count toward this
+     * limit. A value of zero prevents even an empty element from being captured.
      *
      * @return the fragment byte limit (16 MiB by default)
      */
@@ -203,7 +218,9 @@ public final class XmlLimits {
          * @throws IllegalArgumentException if value is not positive
          */
         public Builder maxInputBytes(final long value) {
-            if (value <= 0) throw new IllegalArgumentException("maxInputBytes must be positive");
+            if (value <= 0) {
+                throw new IllegalArgumentException("maxInputBytes must be positive");
+            }
             maxInputBytes = value;
             return this;
         }
@@ -216,7 +233,9 @@ public final class XmlLimits {
          * @throws IllegalArgumentException if value is not positive
          */
         public Builder maxDepth(final int value) {
-            if (value <= 0) throw new IllegalArgumentException("maxDepth must be positive");
+            if (value <= 0) {
+                throw new IllegalArgumentException("maxDepth must be positive");
+            }
             maxDepth = value;
             return this;
         }
@@ -229,7 +248,9 @@ public final class XmlLimits {
          * @throws IllegalArgumentException if value is not positive
          */
         public Builder maxElements(final long value) {
-            if (value <= 0) throw new IllegalArgumentException("maxElements must be positive");
+            if (value <= 0) {
+                throw new IllegalArgumentException("maxElements must be positive");
+            }
             maxElements = value;
             return this;
         }
@@ -242,7 +263,9 @@ public final class XmlLimits {
          * @throws IllegalArgumentException if value is not positive
          */
         public Builder maxNameBytes(final int value) {
-            if (value <= 0) throw new IllegalArgumentException("maxNameBytes must be positive");
+            if (value <= 0) {
+                throw new IllegalArgumentException("maxNameBytes must be positive");
+            }
             maxNameBytes = value;
             return this;
         }
@@ -278,14 +301,16 @@ public final class XmlLimits {
         }
 
         /**
-         * Limits each elementXml result, including markup, after transcoding to UTF-8.
+         * Limits each captured element, including markup, after transcoding to UTF-8.
          *
          * @param value nonnegative maximum in bytes
          * @return this builder
          * @throws IllegalArgumentException if value is negative
          */
         public Builder maxFragmentBytes(final int value) {
-            if (value < 0) throw new IllegalArgumentException("maxFragmentBytes must be nonnegative");
+            if (value < 0) {
+                throw new IllegalArgumentException("maxFragmentBytes must be nonnegative");
+            }
             maxFragmentBytes = value;
             return this;
         }

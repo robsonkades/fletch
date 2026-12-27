@@ -30,64 +30,63 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * A compiled, immutable XML extraction mapping — the declarative, push-style
- * face of the byte-level engine.
+ * A compiled set of XML paths and callbacks that produces one result per document.
  *
- * <p>A mapping is the declarative, push-style counterpart to the
- * {@link XmlCursor} contract: both run on the same byte-level engine and are
- * driven through the {@link Xml} facade. Build one with {@link Xml#mapping} and
- * run it with {@link Xml#extract(byte[], XmlMapping)}; a compiled mapping is a pure,
- * immutable recipe, exactly as an {@link XmlExtractor} is for the cursor style.
- *
- * <p>A mapping declares every wanted value up front as a path; {@code build}
- * compiles the path set into a flattened matching automaton. Per document, a
- * single fused pass over the raw bytes fills each declared slot as the
- * document supplies it, so <em>declaration order is irrelevant by
- * construction</em> — no buffering, no replay, no per-event objects. Subtrees
- * that cannot contain a declared path are skipped at scan speed without being
- * parsed.
+ * <p>Start with {@link Xml#mapping}, declare paths on the builder and call
+ * {@link Builder#build} once. Each extraction creates a fresh document draft,
+ * applies callbacks as matching values become available and passes the draft
+ * to the finisher. Unmatched paths leave the corresponding defaults intact.
+ * A mapping can process a stream without buffering the entire document.
  *
  * <pre>{@code
  * record Book(String title, long year) {}
  *
- * static final class Draft { String title; long year; }
+ * class Draft { String title; long year; }
  *
- * static final XmlMapping<Book> BOOK = Xml.mapping(Draft::new)
+ * XmlMapping<Book> books = Xml.mapping(Draft::new)
  *         .text("/book/title", (d, v) -> d.title = v.asString())
  *         .text("/book/year",  (d, v) -> d.year = v.asLong())
  *         .build(d -> new Book(d.title, d.year));
  *
- * Book book = Xml.extract(bytes, BOOK);
+ * Book book = Xml.extract("<book><year>2026</year><title>Fletch</title></book>", books);
  * }</pre>
  *
  * <h2>Paths</h2>
- * <p>A path is a chain of raw tag names: {@code /order/customer/name}. As in
- * {@link XmlCursor}, matching is not namespace-aware — documents with a
- * default namespace match by plain local name, prefixed elements include the
- * prefix ({@code /soap:Envelope/soap:Body}). An attribute is addressed with
- * {@code @}: {@code /order@id}. There are no wildcards or predicates; every
- * construct compiles to a per-state transition slice over primitive arrays.
+ * <p>Paths start at the document root and use literal tag names, as in
+ * {@code /order/customer/name}. Include any prefix in the name, for example
+ * {@code /soap:Envelope/soap:Body}. A default namespace needs no prefix.
+ * Append {@code @} and the name to select an attribute, as in {@code /order@id}.
+ * Wildcards and predicates have no special meaning.
  *
  * <h2>Bindings</h2>
- * <p>Each path carries an {@link XmlBinding} that stores the decoded
- * {@link XmlValue} on a mutable <em>draft</em> object supplied per document;
- * {@code build}'s finisher maps the completed draft to the result. Bindings
- * fire once per occurrence, in document order, and only for non-empty values
- * (absent or blank content leaves the draft untouched — the same
- * {@code null}-for-absent convention as the cursor API). Repeated leaf values
- * can therefore be collected by binding into a list.
+ * <p>Read an {@link XmlValue} during its {@link XmlBinding} callback.
+ * A text binding receives trimmed, non-blank values. An attribute binding
+ * receives non-empty values without trimming. Repeated bindings can append
+ * values to a list. {@link Builder#element} and {@link Builder#elementXml}
+ * process complete elements, including empty ones, after descendant bindings.
+ * A stream retains open captures up to {@link XmlLimits#maxFragmentBytes()}.
  *
  * <h2>Repeating structures</h2>
  * <p>{@link Builder#group group} declares a repeating element with its own
  * draft: the engine creates one group draft per occurrence, fills the group's
  * relative paths into it, and commits it to the parent draft when the element
- * closes. Groups nest.
+ * closes. Groups can nest.
+ *
+ * <pre>{@code
+ * class Line { String sku; int qty; }
+ * XmlMapping<List<String>> lines = Xml.mapping(ArrayList<String>::new)
+ *         .group("/order/item", Line::new, (order, line) -> order.add(line.sku + " x " + line.qty))
+ *             .attr("@sku", (line, value) -> line.sku = value.asString())
+ *             .text("qty", (line, value) -> line.qty = value.asInt())
+ *         .endGroup()
+ *         .build(List::copyOf);
+ * }</pre>
  *
  * <h2>Choices and early exit</h2>
- * <p>{@link Builder#firstOf firstOf} binds whichever of several alternative
- * paths appears first ({@code xsd:choice}). {@link Builder#required required}
- * marks paths that complete the extraction: once all required slots are
- * bound, the engine stops reading the document.
+ * <p>{@link Builder#firstOf} binds the first non-blank alternative in
+ * document order. {@link Builder#required} identifies bindings that allow
+ * an early exit once satisfied. Missing values still reach the finisher
+ * as draft defaults. Check mandatory fields in the finisher.
  *
  * <h2>Thread safety and reuse</h2>
  * <p>A compiled mapping is immutable — define it as a {@code static final}
@@ -98,12 +97,11 @@ import java.util.function.Supplier;
  * concurrently with separate drafts when sharing a mapping across workers.
  *
  * <h2>Semantics and limits</h2>
- * <p>The engine reads UTF-8 (and US-ASCII) natively and transcodes ISO-8859-1
- * and UTF-16 documents once on entry. DTDs are rejected ({@code <!DOCTYPE}
- * fails fast — no XXE surface), only the five predefined entities and
- * character references are recognised, and a mapping supports at most 64 bound
- * fields. Structural errors surface as {@link XmlException}; value conversion
- * errors propagate from the {@link XmlValue} accessors.
+ * <p>A mapping supports up to 64 fields across all scopes. The alternatives
+ * in one {@code firstOf} share a field. A group itself uses no field.
+ * {@link Xml} describes supported encodings, selective checks and failures.
+ * Bindings may run before a later read, parse or conversion failure. Exceptions
+ * from callbacks propagate unchanged and earlier side effects remain visible.
  *
  * @param <T> the result type produced by the mapping's finisher
  */
@@ -114,44 +112,81 @@ public final class XmlMapping<T> {
     // synthetic document state 0. Per-state transition slices index the
     // flattened transition arrays; matches verify name bytes against `blob`.
 
+    /** Creates the document draft before scanning begins. */
     final Supplier<Object> rootDraft;
+    /** Converts the root draft to a result after a successful scan or early exit. */
     final Function<Object, T> finisher;
+    /** Callbacks indexed by field ID, shared by all alternatives of a choice. */
     final XmlBinding<Object>[] bindings;
+    /** Bits for fields that accept only their first value in a scope. */
     final long onceMask;
+    /** Fields that together permit early exit, or zero to scan through EOF. */
     final long requiredMask;
+    /** Whether to compare closing names in unmatched subtrees. */
     final boolean strictSkip;
 
+    /** First child transition of each state in the packed transition arrays. */
     final int[] transBase;
+    /** Number of child transitions starting at each state's {@link #transBase}. */
     final int[] transCount;
+    /** Raw name hash for each candidate child transition. */
     final long[] transHash;
+    /** Destination state for each child transition. */
     final int[] transTarget;
+    /** Starting byte of each transition name in {@link #blob}. */
     final int[] transNameOff;
+    /** UTF-8 length of each transition name. */
     final int[] transNameLen;
 
+    /** Offset of the name used to verify each state's closing tag. */
     final int[] stateNameOff;
+    /** Name length in bytes for each state, zero for the synthetic root. */
     final int[] stateNameLen;
+    /** Text field ID for each state, or {@code -1} when no text is bound. */
     final int[] stateText;
+    /** Capture field IDs, with {@code -1} for unselected states. Null if no path captures elements. */
     final int[] stateFragment;
+    /** Group entered at each state, or {@code -1} to keep the current draft. */
     final int[] stateGroup;
 
+    /** First attribute entry of each state in the packed attribute arrays. */
     final int[] attrBase;
+    /** Number of selected attribute names for each state. */
     final int[] attrCount;
+    /** Raw name hash for each selected attribute. */
     final long[] attrHash;
+    /** Field ID to bind when an attribute matches. */
     final int[] attrField;
+    /** Starting byte of each attribute name in {@link #blob}. */
     final int[] attrNameOff;
+    /** UTF-8 length of each selected attribute name. */
     final int[] attrNameLen;
 
+    /** Packed UTF-8 element and attribute names shared by lookup and end-tag checks. */
     final byte[] blob;
 
+    /** Factories indexed by group ID, invoked once per occurrence. */
     final Supplier<Object>[] groupDraft;
+    /** Callbacks receiving the parent and completed group drafts at group close. */
     final BiConsumer<Object, Object>[] groupCommit;
+    /** Field bits to clear on group entry, including fields owned by nested groups. */
     final long[] groupReset;
 
     private final AtomicReferenceArray<XmlMappingEngine<T>> pool = new AtomicReferenceArray<>(8);
     private final XmlMappingCode generated;
+    private final int[][] transitions;
+    private final int[][] attributes;
 
+    /**
+     * Shares the definition's tables and callbacks while assigning an independent
+     * engine pool to a generated lookup program.
+     *
+     * @param source    compiled definition whose layout has been checked
+     * @param generated program accepted by {@link XmlMappingCode#bind}
+     */
     XmlMapping(final XmlMapping<T> source, final XmlMappingCode generated) {
         this.generated = generated;
+        transitions = attributes = null;
         rootDraft = source.rootDraft;
         finisher = source.finisher;
         bindings = source.bindings;
@@ -211,11 +246,14 @@ public final class XmlMapping<T> {
                 nd.attrNames.add(en.attr());
                 nd.attrFields.add(en.field());
             } else if ((spec.fragmentMask & (1L << en.field())) != 0) {
-                if (nd.fragment >= 0 || nd.text >= 0)
+                if (nd.fragment >= 0 || nd.text >= 0) {
                     throw new XmlException("Duplicate element target: " + en.display());
+                }
                 nd.fragment = en.field();
             } else {
-                if (nd.fragment >= 0) throw new XmlException("Duplicate element target: " + en.display());
+                if (nd.fragment >= 0) {
+                    throw new XmlException("Duplicate element target: " + en.display());
+                }
                 if (nd.text != -1) {
                     throw new XmlException("Duplicate text target: " + en.display());
                 }
@@ -282,7 +320,9 @@ public final class XmlMapping<T> {
         for (final Node nd : nodes) {
             final int s = nd.id;
             stateText[s] = nd.text;
-            if (stateFragment != null) stateFragment[s] = nd.fragment;
+            if (stateFragment != null) {
+                stateFragment[s] = nd.fragment;
+            }
             stateGroup[s] = nd.group;
             transBase[s] = tHash.size();
             transCount[s] = nd.children.size();
@@ -316,6 +356,8 @@ public final class XmlMapping<T> {
         attrNameOff = toInts(aOff);
         attrNameLen = toInts(aLen);
         blob = blobOut.toByteArray();
+        transitions = index(transBase, transCount, transHash, transNameOff, transNameLen);
+        attributes = index(attrBase, attrCount, attrHash, attrNameOff, attrNameLen);
 
         groupDraft = new Supplier[spec.groups.size()];
         groupCommit = new BiConsumer[spec.groups.size()];
@@ -359,8 +401,10 @@ public final class XmlMapping<T> {
         return cur;
     }
 
-    private static void checkGroupCrossing(final Node root, final String[] steps, final Spec spec,
-                                           final int owner, final String display) {
+    private static void checkGroupCrossing(
+            final Node root, final String[] steps, final Spec spec,
+            final int owner, final String display
+    ) {
         final List<Integer> crossed = new ArrayList<>();
         Node cur = root;
         for (final String step : steps) {
@@ -381,25 +425,24 @@ public final class XmlMapping<T> {
 
     private static long[] toLongs(final List<Long> list) {
         final long[] a = new long[list.size()];
-        for (int i = 0; i < a.length; i++) a[i] = list.get(i);
+        for (int i = 0; i < a.length; i++) {
+            a[i] = list.get(i);
+        }
         return a;
     }
 
     private static int[] toInts(final List<Integer> list) {
         final int[] a = new int[list.size()];
-        for (int i = 0; i < a.length; i++) a[i] = list.get(i);
+        for (int i = 0; i < a.length; i++) {
+            a[i] = list.get(i);
+        }
         return a;
     }
 
     /**
-     * Creates a new reusable engine bound to this mapping.
+     * Allocates a worker-local engine with its own stacks, buffers and value cache.
      *
-     * <p>An engine owns the scratch state (stacks and buffers) and amortises it
-     * across documents: steady-state extraction allocates only the caller's
-     * draft and result objects. Engines are <em>not</em> thread-safe — hold one
-     * per worker.
-     *
-     * @return a fresh engine
+     * @return a fresh engine bound to this mapping
      */
     XmlMappingEngine<T> newEngine() {
         return new XmlMappingEngine<>(this);
@@ -433,14 +476,35 @@ public final class XmlMapping<T> {
         return new XmlMappingSession<>(this, Objects.requireNonNull(limits, "limits"));
     }
 
+    /**
+     * Applies the mapping to encoded bytes with {@link XmlLimits#defaults()}.
+     *
+     * @param xml input document
+     * @return the finisher's result, possibly {@code null}
+     * @throws XmlException if scanning fails or a limit is exceeded
+     */
     T extract(final byte[] xml) {
         return extract(xml, XmlLimits.defaults());
     }
 
+    /**
+     * Applies the mapping to decoded text with {@link XmlLimits#defaults()}.
+     *
+     * @param xml input document
+     * @return the finisher's result, possibly {@code null}
+     * @throws XmlException if scanning fails or a limit is exceeded
+     */
     T extract(final String xml) {
         return extract(xml, XmlLimits.defaults());
     }
 
+    /**
+     * Applies the mapping to a caller-owned stream with {@link XmlLimits#defaults()}.
+     *
+     * @param xml input document
+     * @return the finisher's result, possibly {@code null}
+     * @throws XmlException if scanning fails or a limit is exceeded
+     */
     T extract(final InputStream xml) {
         return extract(xml, XmlLimits.defaults());
     }
@@ -452,7 +516,7 @@ public final class XmlMapping<T> {
      * @param xml    the encoded document
      * @param limits resource budgets for this call
      * @return the finisher's result
-     * @throws XmlException if the document is malformed
+     * @throws XmlException if scanned content is malformed or a limit is exceeded
      */
     T extract(final byte[] xml, final XmlLimits limits) {
         final XmlMappingEngine<T> s = take();
@@ -472,7 +536,7 @@ public final class XmlMapping<T> {
      * @param xml    the document text
      * @param limits resource budgets for this call
      * @return the finisher's result
-     * @throws XmlException if the document is malformed
+     * @throws XmlException if scanned content is malformed or a limit is exceeded
      */
     T extract(final String xml, final XmlLimits limits) {
         final XmlMappingEngine<T> s = take();
@@ -485,14 +549,13 @@ public final class XmlMapping<T> {
     }
 
     /**
-     * Extracts from a stream using a pooled engine, sliding a window over it
-     * rather than buffering it whole — except for ISO-8859-1 and UTF-16, which
-     * are drained and transcoded first. The stream is not closed.
+     * Extracts from a stream using a pooled engine and a sliding window.
+     * The stream is not closed.
      *
-     * @param xml    the stream to read; consumed but not closed
+     * @param xml    caller-owned stream, possibly read only in part
      * @param limits resource budgets for this call
      * @return the finisher's result
-     * @throws XmlException if the document is malformed or reading fails
+     * @throws XmlException if scanning, a limit check or an input operation fails
      */
     T extract(final InputStream xml, final XmlLimits limits) {
         final XmlMappingEngine<T> s = take();
@@ -517,13 +580,78 @@ public final class XmlMapping<T> {
         pool.set((int) Thread.currentThread().getId() & 7, s);
     }
 
+    // Keep the compact linear slices for small states. Large fan-outs use a
+    // half-full table of 1-based offsets into the same immutable metadata.
+    private int[][] index(
+            final int[] bases, final int[] counts, final long[] hashes,
+            final int[] offsets, final int[] lengths
+    ) {
+        int[][] indexes = null;
+        for (int state = 0; state < counts.length; state++) {
+            final int count = counts[state];
+            if (count < 16) {
+                continue;
+            }
+            if (indexes == null) {
+                indexes = new int[counts.length][];
+            }
+            final int[] table = new int[Integer.highestOneBit(count - 1) << 2];
+            final int mask = table.length - 1;
+            for (int k = bases[state]; k < bases[state] + count; k++) {
+                int slot = slot(hashes[k], blob, offsets[k], lengths[k], mask);
+                while (table[slot] != 0) {
+                    slot = (slot + 1) & mask;
+                }
+                table[slot] = k + 1;
+            }
+            indexes[state] = table;
+        }
+        return indexes;
+    }
+
+    private static int slot(long hash, final byte[] bytes, final int off, final int len, final int mask) {
+        // Swar.hash samples the first sixteen bytes. Include suffixes of
+        // longer names and mix high bits before reducing to a small table.
+        if (len > 16) {
+            hash ^= Swar.hash(bytes, off + len - 8, 8);
+        }
+        final long mixed = (hash ^ (hash >>> 33)) * 0xff51afd7ed558ccdL;
+        return (int) (mixed ^ (mixed >>> 33)) & mask;
+    }
+
+    private int indexed(
+            final int[] table, final long h, final byte[] b, final int off, final int len,
+            final long[] hashes, final int[] lengths, final int[] offsets, final int[] targets
+    ) {
+        final int mask = table.length - 1;
+        for (int slot = slot(h, b, off, len, mask); table[slot] != 0; slot = (slot + 1) & mask) {
+            final int k = table[slot] - 1;
+            if (hashes[k] == h && lengths[k] == len
+                    && java.util.Arrays.equals(blob, offsets[k], offsets[k] + len, b, off, off + len)) {
+                return targets[k];
+            }
+        }
+        return -1;
+    }
+
     /**
-     * Resolves the transition from {@code state} on the element or attribute
-     * name at {@code b[off, off+len)}. Hash hits verify the actual bytes, so
-     * a collision can never misroute. Returns the target state or -1.
+     * Looks up a child element by its complete name. The hash filters candidates
+     * before a byte comparison, including when generated code handles the lookup.
+     *
+     * @param state current mapping state
+     * @param h     scanner hash of the raw name
+     * @param b     scan window
+     * @param off   start of the name in the window
+     * @param len   length of the name in bytes
+     * @return destination state, or {@code -1} for an unselected child
      */
     int transition(final int state, final long h, final byte[] b, final int off, final int len) {
-        if (generated != null) return generated.transition(state, h, b, off, len);
+        if (generated != null) {
+            return generated.transition(state, h, b, off, len);
+        }
+        if (transitions != null && transitions[state] != null) {
+            return indexed(transitions[state], h, b, off, len, transHash, transNameLen, transNameOff, transTarget);
+        }
         int k = transBase[state];
         final int end = k + transCount[state];
         for (; k < end; k++) {
@@ -537,8 +665,23 @@ public final class XmlMapping<T> {
 
     // ------------------------------------------------------------------ compilation
 
+    /**
+     * Resolves a complete attribute name within its owning element's state.
+     *
+     * @param state current mapping state
+     * @param h     scanner hash of the raw name
+     * @param b     scan window
+     * @param off   start of the name in the window
+     * @param len   length of the name in bytes
+     * @return binding field ID, or {@code -1} for an unselected attribute
+     */
     int attribute(final int state, final long h, final byte[] b, final int off, final int len) {
-        if (generated != null) return generated.attribute(state, h, b, off, len);
+        if (generated != null) {
+            return generated.attribute(state, h, b, off, len);
+        }
+        if (attributes != null && attributes[state] != null) {
+            return indexed(attributes[state], h, b, off, len, attrHash, attrNameLen, attrNameOff, attrField);
+        }
         final int end = attrBase[state] + attrCount[state];
         for (int k = attrBase[state]; k < end; k++) {
             if (attrHash[k] == h && attrNameLen[k] == len
@@ -550,8 +693,10 @@ public final class XmlMapping<T> {
     }
 
     /**
-     * Declares the paths of an {@link XmlMapping}. Obtain via
-     * {@link Xml#mapping}; finish with {@link #build}.
+     * Collects absolute paths for an {@link XmlMapping}. Start with
+     * {@link Xml#mapping} and finish with {@link #build}. Confine the mutable
+     * builder and its group builders to one thread. Each declaration checks
+     * path syntax. Compilation checks conflicts across declarations.
      *
      * @param <D> the draft type bindings write into
      */
@@ -565,11 +710,15 @@ public final class XmlMapping<T> {
 
         /**
          * Binds the text content of the element at {@code path}. The binding
-         * fires for every non-empty occurrence, in document order.
+         * runs for each non-blank occurrence in document order. The value includes
+         * descendant text and CDATA. This path must be a leaf of the mapping,
+         * even when the input element has children. Its attributes can still be bound.
          *
          * @param path    absolute element path, e.g. {@code /order/total}
          * @param binding stores the value on the draft
          * @return this builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if the path is invalid or the mapping exceeds 64 fields
          */
         public Builder<D> text(final String path, final XmlBinding<D> binding) {
             spec.addText(Spec.elemSteps(path, true), -1, path, binding);
@@ -578,11 +727,17 @@ public final class XmlMapping<T> {
 
         /**
          * Supplies the complete literal XML of every matching element, including empty ones.
-         * The String is owned by the caller and subject to {@link XmlLimits#maxFragmentBytes()}.
+         * The caller can retain the string. It preserves tags, entity references
+         * and CDATA after input decoding. Ancestor namespace declarations are
+         * outside the fragment. The entire capture, including markup, counts
+         * against {@link XmlLimits#maxFragmentBytes()}. Descendant bindings
+         * run before this callback.
          *
          * @param path    absolute element path
          * @param binding receives the draft and XML at the closing tag
          * @return this builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if the path is invalid or the mapping exceeds 64 fields
          */
         public Builder<D> elementXml(final String path, final BiConsumer<D, String> binding) {
             spec.addFragment(Spec.elemSteps(path, true), -1, binding);
@@ -590,12 +745,47 @@ public final class XmlMapping<T> {
         }
 
         /**
+         * Runs an extractor on each complete matching element, including empty ones.
+         * The cursor starts on the element and can revisit its children in any order.
+         * It is valid only during the callback. A stream retains the open fragment
+         * up to {@link XmlLimits#maxFragmentBytes()} and can deliver results before EOF.
+         * The extractor receives the selected element directly. For example,
+         * {@code item.attribute("id", String.class)} reads the item's own ID.
+         * Descendant paths can be bound independently. The binding runs even
+         * when the extractor returns {@code null}.
+         *
+         * @param path      absolute element path
+         * @param extractor reads one matching element
+         * @param binding   receives the draft and result, including null, in document order
+         * @param <V>       the extracted value type
+         * @return this builder
+         * @throws NullPointerException if the extractor or binding is null
+         * @throws XmlException         if the path is invalid or the binding limit is exceeded
+         */
+        public <V> Builder<D> element(
+                final String path, final XmlExtractor<V> extractor,
+                final BiConsumer<D, V> binding
+        ) {
+            Objects.requireNonNull(extractor, "extractor");
+            Objects.requireNonNull(binding, "binding");
+            spec.addFragmentBinding(
+                    Spec.elemSteps(path, true), -1,
+                    XmlMappingEngine.elementBinding(extractor, binding)
+            );
+            return this;
+        }
+
+        /**
          * Binds an attribute value. The path names the element and the
-         * attribute after {@code @}, e.g. {@code /order@id}.
+         * attribute after {@code @}, e.g. {@code /order@id}. Missing and empty
+         * attributes leave the draft unchanged. Whitespace-only values bind.
+         * Matching attributes bind in source order before child elements.
          *
          * @param path    absolute attribute path
          * @param binding stores the value on the draft
          * @return this builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if the path is invalid or the mapping exceeds 64 fields
          */
         public Builder<D> attr(final String path, final XmlBinding<D> binding) {
             spec.addAttr(path, true, null, -1, binding);
@@ -603,14 +793,17 @@ public final class XmlMapping<T> {
         }
 
         /**
-         * Binds whichever of the alternative element paths appears first in
-         * the document ({@code xsd:choice} groups such as
-         * {@code CPF | CNPJ | idEstrangeiro}). Later alternatives are
-         * ignored once one has bound.
+         * Binds the first non-blank text among the alternatives in document
+         * order. Empty and blank occurrences leave the choice open. All paths
+         * share one field, so later matches are ignored after the first binding.
+         * Use {@link XmlCursor#firstOf} to select by element presence instead.
          *
          * @param binding stores the winning value on the draft
          * @param paths   two or more absolute element paths
          * @return this builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if fewer than two paths are supplied, a path is invalid
+         *                      or the mapping exceeds 64 fields
          */
         public Builder<D> firstOf(final XmlBinding<D> binding, final String... paths) {
             spec.addFirstOf(paths, true, null, -1, binding);
@@ -621,28 +814,39 @@ public final class XmlMapping<T> {
          * Declares a repeating element with its own per-occurrence draft.
          * Paths declared on the returned group builder are relative to
          * {@code path}; when each occurrence closes, {@code commit} receives
-         * the parent draft and the completed group draft.
+         * the parent draft and the completed group draft. This includes empty
+         * occurrences. Declare all paths inside the group on its own builder.
          *
          * @param <G>    the group draft type
          * @param path   absolute path of the repeating element
          * @param draft  creates one draft per occurrence
          * @param commit appends the completed occurrence to the parent draft
          * @return a builder scoped to the group
+         * @throws NullPointerException if the draft supplier or commit callback is null
+         * @throws XmlException if the path is invalid or the group is already declared
          */
-        public <G> GroupBuilder<G, Builder<D>> group(final String path, final Supplier<G> draft,
-                                                     final BiConsumer<D, G> commit) {
+        public <G> GroupBuilder<G, Builder<D>> group(
+                final String path, final Supplier<G> draft,
+                final BiConsumer<D, G> commit
+        ) {
             final int idx = spec.addGroup(Spec.elemSteps(path, true), path, -1, draft, commit);
             return new GroupBuilder<>(spec, this, idx, Spec.elemSteps(path, true));
         }
 
         /**
-         * Marks an already-declared path as required. Once every required
-         * path has bound a value, the engine stops reading the document —
-         * fields that would bind later stay untouched. Paths inside groups
-         * cannot be required.
+         * Enables early exit once every marked field has bound a value. This is
+         * an optimization. A missing value does not raise an error and the finisher
+         * still runs on a successful scan. Validate mandatory fields in the finisher.
          *
-         * @param path the exact path string used when declaring the binding
+         * <p>Mark any alternative of a {@link #firstOf} declaration to require its
+         * shared field. Blank text and empty attributes do not satisfy a requirement.
+         * A captured empty element does. The engine completes the current scan step
+         * and any open captures before stopping, so other callbacks can still run.
+         * See {@link XmlLimits#maxInputBytes()} for stream consumption.
+         *
+         * @param path absolute path of a previously declared binding outside any group
          * @return this builder
+         * @throws XmlException if the path is unknown or belongs to a group
          */
         public Builder<D> required(final String path) {
             spec.require(path);
@@ -650,20 +854,13 @@ public final class XmlMapping<T> {
         }
 
         /**
-         * Verifies end tags inside skipped subtrees instead of only counting
-         * them, trading throughput for well-formedness coverage.
+         * Compares complete start and end names in skipped subtrees.
+         * By default a balanced but mismatched pair such as {@code <a></b>}
+         * can pass through an unselected subtree. This option retains the
+         * open names needed to check those pairs across stream refills.
          *
-         * <p>Subtrees no declared path selects are crossed at memchr speed:
-         * tags are counted so the mapping resumes at the right place, but
-         * their names are never read, so {@code <a></b>} inside an unselected
-         * region passes unnoticed. This turns those regions into full end-tag
-         * checks. The cost scales with how much of the document goes
-         * unselected. Elements the mapping does select are always verified,
-         * with or without this.
-         *
-         * <p>End tags are compared by their complete name bytes, including
-         * names spanning multiple stream windows.
-         * This does not validate ignored text or content after an early exit.
+         * <p>Ignored text and content beyond early exit remain unchecked.
+         * Use {@link Xml#validate(byte[])} to check a complete document.
          *
          * @return this builder
          */
@@ -676,9 +873,11 @@ public final class XmlMapping<T> {
          * Compiles the declared paths into an immutable mapping.
          *
          * @param <T>      the result type
-         * @param finisher maps the completed draft to the result
-         * @return the compiled mapping
-         * @throws XmlException if the declaration set is inconsistent
+         * @param finisher converts a successfully scanned draft to a result, possibly {@code null}
+         * @return an immutable mapping with its own engine pool
+         * @throws NullPointerException if the finisher is null
+         * @throws XmlException if targets conflict, a text target has mapped descendants,
+         *                      or a path crosses a group declared in a different scope
          */
         public <T> XmlMapping<T> build(final Function<D, T> finisher) {
             Objects.requireNonNull(finisher, "finisher");
@@ -688,7 +887,10 @@ public final class XmlMapping<T> {
 
     /**
      * Declares paths inside a repeating {@code group}, relative to the group
-     * element. {@link #endGroup()} returns to the enclosing builder.
+     * element. Omit the leading slash. Each occurrence gets its own draft
+     * and its own {@link #firstOf} choices. The group commits after its
+     * bindings run, including for an empty element. {@link #endGroup()}
+     * returns to the enclosing builder.
      *
      * @param <G> the group draft type
      * @param <P> the enclosing builder type
@@ -709,11 +911,14 @@ public final class XmlMapping<T> {
 
         /**
          * Binds the text content of a child element, relative to the group
-         * element (e.g. {@code prod/cProd}).
+         * element (e.g. {@code prod/cProd}). Each non-blank occurrence
+         * follows the same trimming and leaf rules as {@link Builder#text}.
          *
          * @param path    group-relative element path
          * @param binding stores the value on the group draft
          * @return this group builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if the path is invalid or the mapping exceeds 64 fields
          */
         public GroupBuilder<G, P> text(final String path, final XmlBinding<G> binding) {
             spec.addText(Spec.concat(base, Spec.elemSteps(path, false)), idx, path, binding);
@@ -722,9 +927,13 @@ public final class XmlMapping<T> {
 
         /**
          * Captures this group's complete XML after its children bind and before group commit.
+         * Even an empty group produces a fragment. Its markup counts toward
+         * {@link XmlLimits#maxFragmentBytes()}.
          *
          * @param binding receives the group draft and an independent XML String
          * @return this group builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if the mapping exceeds 64 fields
          */
         public GroupBuilder<G, P> elementXml(final BiConsumer<G, String> binding) {
             spec.addFragment(base, idx, binding);
@@ -732,11 +941,15 @@ public final class XmlMapping<T> {
         }
 
         /**
-         * Captures each matching descendant as a literal XML String.
+         * Captures each matching descendant as a literal XML string, including
+         * its tags. Each fragment has its own {@link XmlLimits#maxFragmentBytes()}
+         * budget, even when the group also captures its enclosing XML.
          *
          * @param path    group-relative element path
          * @param binding receives the group draft and XML
          * @return this group builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if the path is invalid or the mapping exceeds 64 fields
          */
         public GroupBuilder<G, P> elementXml(final String path, final BiConsumer<G, String> binding) {
             spec.addFragment(Spec.concat(base, Spec.elemSteps(path, false)), idx, binding);
@@ -750,6 +963,8 @@ public final class XmlMapping<T> {
          * @param path    group-relative attribute path
          * @param binding stores the value on the group draft
          * @return this group builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if the path is invalid or the mapping exceeds 64 fields
          */
         public GroupBuilder<G, P> attr(final String path, final XmlBinding<G> binding) {
             spec.addAttr(path, false, base, idx, binding);
@@ -757,12 +972,15 @@ public final class XmlMapping<T> {
         }
 
         /**
-         * Binds whichever of the alternative group-relative paths appears
-         * first within each occurrence of the group.
+         * Binds the first non-blank alternative in document order. The choice
+         * resets on entry to each occurrence, including nested groups.
          *
          * @param binding stores the winning value on the group draft
          * @param paths   two or more group-relative element paths
          * @return this group builder
+         * @throws NullPointerException if the binding is null
+         * @throws XmlException if fewer than two paths are supplied, a path is invalid
+         *                      or the mapping exceeds 64 fields
          */
         public GroupBuilder<G, P> firstOf(final XmlBinding<G> binding, final String... paths) {
             spec.addFirstOf(paths, false, base, idx, binding);
@@ -777,9 +995,13 @@ public final class XmlMapping<T> {
          * @param draft  creates one draft per occurrence
          * @param commit appends each completed occurrence to this group's draft
          * @return a builder scoped to the nested group
+         * @throws NullPointerException if the draft supplier or commit callback is null
+         * @throws XmlException if the path is invalid or the group is already declared
          */
-        public <G2> GroupBuilder<G2, GroupBuilder<G, P>> group(final String path, final Supplier<G2> draft,
-                                                               final BiConsumer<G, G2> commit) {
+        public <G2> GroupBuilder<G2, GroupBuilder<G, P>> group(
+                final String path, final Supplier<G2> draft,
+                final BiConsumer<G, G2> commit
+        ) {
             final String[] steps = Spec.concat(base, Spec.elemSteps(path, false));
             final int nested = spec.addGroup(steps, path, idx, draft, commit);
             return new GroupBuilder<>(spec, this, nested, steps);
@@ -795,6 +1017,11 @@ public final class XmlMapping<T> {
         }
     }
 
+    /**
+     * Mutable declaration set shared by the root and group builders.
+     * Paths are stored as absolute steps. Multiple alternative paths can
+     * point to one field, while field masks track choice and capture semantics.
+     */
     private static final class Spec {
 
         private static final String[] NO_STEPS = new String[0];
@@ -861,7 +1088,9 @@ public final class XmlMapping<T> {
         }
 
         static String[] concat(final String[] base, final String[] rel) {
-            if (rel.length == 0) return base;
+            if (rel.length == 0) {
+                return base;
+            }
             final String[] all = new String[base.length + rel.length];
             System.arraycopy(base, 0, all, 0, base.length);
             System.arraycopy(rel, 0, all, base.length, rel.length);
@@ -887,15 +1116,21 @@ public final class XmlMapping<T> {
         <D> void addFragment(final String[] steps, final int group, final BiConsumer<D, String> binding) {
             Objects.requireNonNull(binding, "binding");
             final XmlBinding<D> xml = (draft, value) -> binding.accept(draft, value.asString());
-            final int field = newField(xml, group);
+            addFragmentBinding(steps, group, xml);
+        }
+
+        void addFragmentBinding(final String[] steps, final int group, final XmlBinding<?> binding) {
+            final int field = newField(binding, group);
             fragmentMask |= 1L << field;
             final String path = display(steps, null);
             entries.add(new Entry(steps, null, field, group, path));
             fieldByPath.putIfAbsent(path, field);
         }
 
-        void addAttr(final String path, final boolean absolute, final String[] base, final int group,
-                     final XmlBinding<?> binding) {
+        void addAttr(
+                final String path, final boolean absolute, final String[] base, final int group,
+                final XmlBinding<?> binding
+        ) {
             final int at = path == null ? -1 : path.lastIndexOf('@');
             if (at < 0) {
                 throw new XmlException("Attribute path must contain '@': " + path);
@@ -918,8 +1153,10 @@ public final class XmlMapping<T> {
             fieldByPath.putIfAbsent(display(steps, name), f);
         }
 
-        void addFirstOf(final String[] paths, final boolean absolute, final String[] base, final int group,
-                        final XmlBinding<?> binding) {
+        void addFirstOf(
+                final String[] paths, final boolean absolute, final String[] base, final int group,
+                final XmlBinding<?> binding
+        ) {
             if (paths == null || paths.length < 2) {
                 throw new XmlException("firstOf requires at least two alternative paths");
             }
@@ -935,8 +1172,10 @@ public final class XmlMapping<T> {
             }
         }
 
-        int addGroup(final String[] steps, final String path, final int parent, final Supplier<?> draft,
-                     final BiConsumer<?, ?> commit) {
+        int addGroup(
+                final String[] steps, final String path, final int parent, final Supplier<?> draft,
+                final BiConsumer<?, ?> commit
+        ) {
             Objects.requireNonNull(draft, "draft");
             Objects.requireNonNull(commit, "commit");
             for (final Group g : groups) {
@@ -960,12 +1199,33 @@ public final class XmlMapping<T> {
         }
     }
 
+    /**
+     * One path targeting a binding in the compiled mapping.
+     *
+     * @param steps   absolute element names from the document root
+     * @param attr    raw attribute name, or {@code null} for an element target
+     * @param field   binding ID, shared by all paths in one choice
+     * @param group   owning group ID, or {@code -1} for the document draft
+     * @param display path used in diagnostics
+     */
     private record Entry(String[] steps, String attr, int field, int group, String display) {
     }
 
+    /**
+     * Declaration of one repeating scope.
+     *
+     * @param steps  absolute path of the repeating element
+     * @param parent enclosing group ID, or {@code -1} for the document
+     * @param draft  factory for a single occurrence
+     * @param commit callback attaching the completed draft to its parent
+     */
     private record Group(String[] steps, int parent, Supplier<?> draft, BiConsumer<?, ?> commit) {
     }
 
+    /**
+     * Temporary path trie node. Insertion order fixes the breadth-first state
+     * numbering shared by compiled tables and generated lookups.
+     */
     private static final class Node {
         final String name;
         final Map<String, Node> children = new LinkedHashMap<>();

@@ -5,15 +5,6 @@
  */
 package io.github.robsonkades.fletch.security;
 
-import io.github.robsonkades.fletch.Xml;
-import io.github.robsonkades.fletch.XmlException;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
-import org.w3c.dom.Element;
-import org.w3c.dom.Node;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -25,12 +16,28 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
-import static io.github.robsonkades.fletch.security.ParserChecks.dom;
-import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.*;
-import static java.nio.charset.StandardCharsets.UTF_8;
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
 
-/** Narrow admission rules for synthetic inputs. No dispatch, rendering, decryption or archive extraction. */
+import io.github.robsonkades.fletch.Xml;
+import io.github.robsonkades.fletch.XmlException;
+
+import static io.github.robsonkades.fletch.security.ParserChecks.dom;
+import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.INPUT;
+import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.LIMITS;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Narrow admission rules for synthetic inputs. No dispatch, rendering, decryption or archive extraction.
+ */
 class IntegrationChecks {
     private static final String SOAP = "http://www.w3.org/2003/05/soap-envelope";
     private static final String SAML = "urn:oasis:names:tc:SAML:2.0:assertion";
@@ -59,28 +66,58 @@ class IntegrationChecks {
 
     static Stream<Arguments> profiles() {
         return Stream.of(
-                profile("SOAP body cardinality", "<Envelope xmlns='" + SOAP + "'>%s</Envelope>",
-                        "<Body/>", "<Body/><Body/>", e -> singleChild(e, SOAP, "Body")),
-                profile("SAML assertion namespace", "<s:Response xmlns:s='urn:oasis:names:tc:SAML:2.0:protocol'>%s</s:Response>",
-                        "<Assertion xmlns='" + SAML + "'/>", "<Assertion xmlns='urn:other'/>",
-                        e -> singleChild(e, SAML, "Assertion")),
-                profile("WS-Security token reference", "<SecurityTokenReference xmlns='" + WSSE + "'>%s</SecurityTokenReference>",
-                        "<Reference URI='#token'/>", "<Reference URI='urn:fixture:token'/>",
-                        e -> singleChild(e, WSSE, "Reference") && "#token".equals(((Element) e.getFirstChild()).getAttribute("URI"))),
-                profile("XML-RPC method allowlist", "<methodCall><methodName>%s</methodName></methodCall>",
-                        "read", "other", e -> singleChild(e, null, "methodName") && "read".equals(e.getTextContent())),
-                profile("XML Encryption inline data", "<CipherData xmlns='" + ENC + "'>%s</CipherData>",
+                profile(
+                        "SOAP body cardinality", "<Envelope xmlns='" + SOAP + "'>%s</Envelope>",
+                        "<Body/>", "<Body/><Body/>", e -> singleChild(e, SOAP, "Body")
+                ),
+                profile(
+                        "SAML assertion namespace",
+                        "<s:Response xmlns:s='urn:oasis:names:tc:SAML:2.0:protocol'>%s</s:Response>",
+                        "<Assertion xmlns='" + SAML + "'/>",
+                        "<Assertion xmlns='urn:other'/>",
+                        e -> singleChild(e, SAML, "Assertion")
+                ),
+                profile(
+                        "WS-Security token reference",
+                        "<SecurityTokenReference xmlns='" + WSSE + "'>%s</SecurityTokenReference>",
+                        "<Reference URI='#token'/>",
+                        "<Reference URI='urn:fixture:token'/>",
+                        e -> singleChild(
+                                e,
+                                WSSE,
+                                "Reference"
+                        ) && "#token".equals(((Element) e.getFirstChild()).getAttribute("URI"))
+                ),
+                profile(
+                        "XML-RPC method allowlist", "<methodCall><methodName>%s</methodName></methodCall>",
+                        "read", "other", e -> singleChild(e, null, "methodName") && "read".equals(e.getTextContent())
+                ),
+                profile(
+                        "XML Encryption inline data", "<CipherData xmlns='" + ENC + "'>%s</CipherData>",
                         "<CipherValue>QQ==</CipherValue>", "<CipherReference URI='urn:fixture:cipher'/>",
-                        e -> singleChild(e, ENC, "CipherValue")),
-                profile("SVG no external images", "<svg xmlns='" + SVG + "'>%s</svg>",
-                        "<title>title</title>", "<image href='urn:fixture:asset'/>", e -> singleChild(e, SVG, "title")),
-                profile("XHTML passive content", "<body xmlns='" + HTML + "'>%s</body>",
-                        "<p>text</p>", "<script/>", e -> singleChild(e, HTML, "p")),
-                profile("RSS description as text only", "<rss><channel><description>%s</description></channel></rss>",
-                        "summary", "<img src='urn:fixture:asset'/>", e -> plainText((Element) e.getFirstChild().getFirstChild())),
-                profile("Atom inline content", "<entry xmlns='" + ATOM + "'>%s</entry>",
+                        e -> singleChild(e, ENC, "CipherValue")
+                ),
+                profile(
+                        "SVG no external images", "<svg xmlns='" + SVG + "'>%s</svg>",
+                        "<title>title</title>", "<image href='urn:fixture:asset'/>", e -> singleChild(e, SVG, "title")
+                ),
+                profile(
+                        "XHTML passive content", "<body xmlns='" + HTML + "'>%s</body>",
+                        "<p>text</p>", "<script/>", e -> singleChild(e, HTML, "p")
+                ),
+                profile(
+                        "RSS description as text only",
+                        "<rss><channel><description>%s</description></channel></rss>",
+                        "summary",
+                        "<img src='urn:fixture:asset'/>",
+                        e -> plainText((Element) e.getFirstChild().getFirstChild())
+                ),
+                profile(
+                        "Atom inline content", "<entry xmlns='" + ATOM + "'>%s</entry>",
                         "<content>text</content>", "<content src='urn:fixture:asset'/>",
-                        e -> singleChild(e, ATOM, "content") && !((Element) e.getFirstChild()).hasAttribute("src")));
+                        e -> singleChild(e, ATOM, "content") && !((Element) e.getFirstChild()).hasAttribute("src")
+                )
+        );
     }
 
     private static boolean admitted(String xml, Predicate<Element> rule) throws Exception {
@@ -90,7 +127,12 @@ class IntegrationChecks {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("profiles")
-    void validXmlStillRequiresProtocolPolicy(String label, String good, String bad, Predicate<Element> rule) throws Exception {
+    void validXmlStillRequiresProtocolPolicy(
+            String label,
+            String good,
+            String bad,
+            Predicate<Element> rule
+    ) throws Exception {
         assertTrue(admitted(good, rule));
         assertFalse(admitted(bad, rule));
     }
@@ -108,7 +150,9 @@ class IntegrationChecks {
     }
 
     private static Set<String> inspect(byte[] archive) throws Exception {
-        if (archive.length > INPUT) throw new SecurityException("compressed size");
+        if (archive.length > INPUT) {
+            throw new SecurityException("compressed size");
+        }
         int remaining = INPUT;
         var seen = new HashSet<String>();
         try (var zip = new ZipInputStream(new ByteArrayInputStream(archive))) {
@@ -119,12 +163,16 @@ class IntegrationChecks {
                     throw new SecurityException("part name");
                 }
                 byte[] bytes = zip.readNBytes(remaining + 1);
-                if (bytes.length > remaining) throw new SecurityException("expanded size");
+                if (bytes.length > remaining) {
+                    throw new SecurityException("expanded size");
+                }
                 remaining -= bytes.length;
                 Xml.validate(bytes, LIMITS);
                 if (RELS.equals(name)) {
                     var root = ParserChecks.dom(bytes, new ParserChecks.Guard()).getDocumentElement();
-                    if (!singleChild(root, REL, "Relationship")) throw new SecurityException("relationship");
+                    if (!singleChild(root, REL, "Relationship")) {
+                        throw new SecurityException("relationship");
+                    }
                     var relationship = (Element) root.getFirstChild();
                     if (relationship.hasAttribute("TargetMode")
                             || !"word/document.xml".equals(relationship.getAttribute("Target"))) {
@@ -141,8 +189,10 @@ class IntegrationChecks {
         String template = "<Relationships xmlns='" + REL + "'><Relationship Id='r1' %s/></Relationships>";
         byte[] ok = archive(RELS, template.formatted("Target='word/document.xml'"), "word/document.xml", "<doc/>");
         assertEquals(Set.of(RELS, "word/document.xml"), inspect(ok));
-        byte[] other = archive(RELS, template.formatted("TargetMode='External' Target='urn:fixture:part'"),
-                "word/document.xml", "<doc/>");
+        byte[] other = archive(
+                RELS, template.formatted("TargetMode='External' Target='urn:fixture:part'"),
+                "word/document.xml", "<doc/>"
+        );
         assertEquals("external relationship", assertThrows(SecurityException.class, () -> inspect(other)).getMessage());
     }
 
@@ -162,6 +212,9 @@ class IntegrationChecks {
         var unexpected = archive("../meta.xml", "<meta/>");
         assertEquals("part name", assertThrows(SecurityException.class, () -> inspect(unexpected)).getMessage());
         var dtd = archive("meta.xml", "<!DOCTYPE meta SYSTEM 'urn:fixture:dtd'><meta/>");
-        assertEquals(XmlException.Reason.FORBIDDEN_FEATURE, assertThrows(XmlException.class, () -> inspect(dtd)).reason());
+        assertEquals(
+                XmlException.Reason.FORBIDDEN_FEATURE,
+                assertThrows(XmlException.class, () -> inspect(dtd)).reason()
+        );
     }
 }

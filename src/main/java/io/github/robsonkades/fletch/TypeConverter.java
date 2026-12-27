@@ -31,31 +31,15 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Fast, allocation-minimal conversion of raw XML value bytes to Java types.
+ * Converts decoded XML content into the target types supported by
+ * {@link XmlCursor#value(String, Class)} and {@link XmlValue#as(Class)}.
+ * The scanner applies whitespace and entity rules before conversion.
+ * Empty cursor spans yield {@code null}. Individual parsers expect
+ * non-empty UTF-8 ranges with an inclusive start and exclusive end.
  *
- * <p>Backs both extraction styles: the cursor's {@link XmlCursor#value},
- * {@link XmlCursor#firstOf} and {@link XmlCursor#attribute} convert through
- * {@link #convert}, and the mapping engine's {@link XmlValue} accessors
- * delegate to the same parsers. Numeric, boolean and temporal targets are
- * parsed directly from the value bytes where a byte parser exists. Floating
- * point, most additional temporal types, big integers, UUIDs and enums use the JDK's
- * text parsers; uncommon decimal and instant forms also delegate to the JDK.
- *
- * <p>An empty span uniformly converts to {@code null} — including for
- * {@code String} — per the {@link XmlCursor} contract.
- *
- * <p><b>Performance notes</b>:
- * <ul>
- *   <li>Class identity comparison ({@code ==}) is used instead of
- *       {@code .equals()} so the JIT can constant-fold the branch for
- *       monomorphic call sites.</li>
- *   <li>{@code String} fast-path is first — by far the most common target
- *       type in document extraction.</li>
- *   <li>{@code Integer} and {@code Long} use their static {@code valueOf} so
- *       the JVM cache (-128..127) avoids boxing for small numeric codes.</li>
- *   <li>No {@code HashMap} lookup — the if-chain is branch-predictor-friendly
- *       given that String and Integer dominate typical leaf values.</li>
- * </ul>
+ * <p>Integers, booleans and common decimal, date and instant forms have
+ * byte parsers. Other supported types use the corresponding Java text
+ * parsers. Primitive tokens select the same conversion as their wrappers.
  */
 final class TypeConverter {
 
@@ -77,69 +61,156 @@ final class TypeConverter {
      * @param type a target supported by {@link XmlCursor#value(String, Class)}
      * @return the converted value, or {@code null} for an empty span
      * @throws XmlException for unsupported target types or invalid boolean text
+     * @throws NullPointerException if a non-empty value is supplied with a null type
+     * @throws IllegalArgumentException if a number, character, UUID or enum is invalid
+     * @throws java.time.format.DateTimeParseException if a temporal value is invalid
      */
     @SuppressWarnings("unchecked")
     static <T> T convert(final byte[] a, final int s, final int e, final Class<T> type) {
-        if (s >= e) return null;
-        if (type == String.class) return (T) str(a, s, e);
+        if (s >= e) {
+            return null;
+        }
+        if (type == String.class) {
+            return (T) str(a, s, e);
+        }
 
-        if (type == Integer.class) return (T) Integer.valueOf(parseInt(a, s, e));
-        if (type == Long.class) return (T) Long.valueOf(parseLong(a, s, e));
-        if (type == BigDecimal.class) return (T) parseDecimal(a, s, e);
-        if (type == Double.class) return (T) Double.valueOf(Double.parseDouble(str(a, s, e)));
-        if (type == Boolean.class) return (T) (parseBoolean(a, s, e) ? Boolean.TRUE : Boolean.FALSE);
-        if (type == Instant.class) return (T) parseInstant(a, s, e);
-        if (type == Byte.class || type == byte.class) return (T) Byte.valueOf(toByte(parseInt(a, s, e)));
-        if (type == Short.class || type == short.class) return (T) Short.valueOf(toShort(parseInt(a, s, e)));
-        if (type == int.class) return (T) Integer.valueOf(parseInt(a, s, e));
-        if (type == long.class) return (T) Long.valueOf(parseLong(a, s, e));
-        if (type == double.class) return (T) Double.valueOf(Double.parseDouble(str(a, s, e)));
-        if (type == boolean.class) return (T) Boolean.valueOf(parseBoolean(a, s, e));
-        if (type == LocalDate.class) return (T) parseLocalDate(a, s, e);
+        if (type == Integer.class) {
+            return (T) Integer.valueOf(parseInt(a, s, e));
+        }
+        if (type == Long.class) {
+            return (T) Long.valueOf(parseLong(a, s, e));
+        }
+        if (type == BigDecimal.class) {
+            return (T) parseDecimal(a, s, e);
+        }
+        if (type == Double.class) {
+            return (T) Double.valueOf(Double.parseDouble(str(a, s, e)));
+        }
+        if (type == Boolean.class) {
+            return (T) (parseBoolean(a, s, e) ? Boolean.TRUE : Boolean.FALSE);
+        }
+        if (type == Instant.class) {
+            return (T) parseInstant(a, s, e);
+        }
+        if (type == Byte.class || type == byte.class) {
+            return (T) Byte.valueOf(toByte(parseInt(a, s, e)));
+        }
+        if (type == Short.class || type == short.class) {
+            return (T) Short.valueOf(toShort(parseInt(a, s, e)));
+        }
+        if (type == int.class) {
+            return (T) Integer.valueOf(parseInt(a, s, e));
+        }
+        if (type == long.class) {
+            return (T) Long.valueOf(parseLong(a, s, e));
+        }
+        if (type == double.class) {
+            return (T) Double.valueOf(Double.parseDouble(str(a, s, e)));
+        }
+        if (type == boolean.class) {
+            return (T) Boolean.valueOf(parseBoolean(a, s, e));
+        }
+        if (type == LocalDate.class) {
+            return (T) parseLocalDate(a, s, e);
+        }
 
         return convertText(str(a, s, e), type);
     }
 
     /**
-     * Default-method bridge: preserves existing XmlValue implementations and byte accessors.
+     * Implements {@link XmlValue#as(Class)} through the existing typed accessors
+     * where possible. Additional targets use the decoded string.
+     *
+     * @param <T>   requested result type
+     * @param value live binding value
+     * @param type  built-in target or primitive alias
+     * @return the converted value
+     * @throws NullPointerException if type is null
+     * @throws XmlException if the target is unsupported or a boolean is invalid
+     * @throws IllegalArgumentException if a number, character, UUID or enum is invalid
+     * @throws java.time.format.DateTimeParseException if a temporal value is invalid
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     static <T> T convert(final XmlValue value, final Class<T> type) {
         Objects.requireNonNull(type, "type");
-        if (type == String.class) return (T) value.asString();
-        if (type == Integer.class || type == int.class) return (T) Integer.valueOf(value.asInt());
-        if (type == Long.class || type == long.class) return (T) Long.valueOf(value.asLong());
-        if (type == BigDecimal.class) return (T) value.asDecimal();
-        if (type == Double.class || type == double.class) return (T) Double.valueOf(value.asDouble());
-        if (type == Boolean.class || type == boolean.class) return (T) Boolean.valueOf(value.asBoolean());
-        if (type == Instant.class) return (T) value.asInstant();
-        if (type == Byte.class || type == byte.class) return (T) Byte.valueOf(toByte(value.asInt()));
-        if (type == Short.class || type == short.class) return (T) Short.valueOf(toShort(value.asInt()));
-        if (type.isEnum()) return (T) value.asEnum((Class) type);
+        if (type == String.class) {
+            return (T) value.asString();
+        }
+        if (type == Integer.class || type == int.class) {
+            return (T) Integer.valueOf(value.asInt());
+        }
+        if (type == Long.class || type == long.class) {
+            return (T) Long.valueOf(value.asLong());
+        }
+        if (type == BigDecimal.class) {
+            return (T) value.asDecimal();
+        }
+        if (type == Double.class || type == double.class) {
+            return (T) Double.valueOf(value.asDouble());
+        }
+        if (type == Boolean.class || type == boolean.class) {
+            return (T) Boolean.valueOf(value.asBoolean());
+        }
+        if (type == Instant.class) {
+            return (T) value.asInstant();
+        }
+        if (type == Byte.class || type == byte.class) {
+            return (T) Byte.valueOf(toByte(value.asInt()));
+        }
+        if (type == Short.class || type == short.class) {
+            return (T) Short.valueOf(toShort(value.asInt()));
+        }
+        if (type.isEnum()) {
+            return (T) value.asEnum((Class) type);
+        }
         return convertText(value.asString(), type);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static <T> T convertText(final String text, final Class<T> type) {
         Objects.requireNonNull(type, "type");
-        if (type == Float.class || type == float.class) return (T) Float.valueOf(text);
-        if (type == BigInteger.class) return (T) new BigInteger(text);
+        if (type == Float.class || type == float.class) {
+            return (T) Float.valueOf(text);
+        }
+        if (type == BigInteger.class) {
+            return (T) new BigInteger(text);
+        }
         if (type == Character.class || type == char.class) {
             if (text.length() != 1 || Character.isSurrogate(text.charAt(0))) {
                 throw new IllegalArgumentException("Expected one non-surrogate UTF-16 character");
             }
             return (T) Character.valueOf(text.charAt(0));
         }
-        if (type == LocalDate.class) return (T) LocalDate.parse(text);
-        if (type == LocalTime.class) return (T) LocalTime.parse(text);
-        if (type == LocalDateTime.class) return (T) LocalDateTime.parse(text);
-        if (type == OffsetTime.class) return (T) OffsetTime.parse(text);
-        if (type == OffsetDateTime.class) return (T) OffsetDateTime.parse(text);
-        if (type == ZonedDateTime.class) return (T) ZonedDateTime.parse(text);
-        if (type == Duration.class) return (T) Duration.parse(text);
-        if (type == Period.class) return (T) Period.parse(text);
-        if (type == UUID.class) return (T) UUID.fromString(text);
-        if (type.isEnum()) return (T) Enum.valueOf((Class<Enum>) type, text);
+        if (type == LocalDate.class) {
+            return (T) LocalDate.parse(text);
+        }
+        if (type == LocalTime.class) {
+            return (T) LocalTime.parse(text);
+        }
+        if (type == LocalDateTime.class) {
+            return (T) LocalDateTime.parse(text);
+        }
+        if (type == OffsetTime.class) {
+            return (T) OffsetTime.parse(text);
+        }
+        if (type == OffsetDateTime.class) {
+            return (T) OffsetDateTime.parse(text);
+        }
+        if (type == ZonedDateTime.class) {
+            return (T) ZonedDateTime.parse(text);
+        }
+        if (type == Duration.class) {
+            return (T) Duration.parse(text);
+        }
+        if (type == Period.class) {
+            return (T) Period.parse(text);
+        }
+        if (type == UUID.class) {
+            return (T) UUID.fromString(text);
+        }
+        if (type.isEnum()) {
+            return (T) Enum.valueOf((Class<Enum>) type, text);
+        }
         throw new XmlException("Unsupported target type for conversion: " + type.getName());
     }
 
@@ -177,6 +248,12 @@ final class TypeConverter {
      * Parses a signed decimal {@code long} from the bytes. Magnitudes beyond
      * eighteen digits (and an empty magnitude) fall back to the JDK parser
      * for exact overflow semantics.
+     *
+     * @param a buffer holding a non-empty UTF-8 value
+     * @param s inclusive start of the value
+     * @param e exclusive end of the value
+     * @return signed integer value
+     * @throws NumberFormatException if the input is malformed or outside the {@code long} range
      */
     static long parseLong(final byte[] a, final int s, final int e) {
         int i = s;
@@ -196,12 +273,23 @@ final class TypeConverter {
         long v = 0;
         for (; i < e; i++) {
             final int d = (a[i] & 0xFF) - '0';
-            if (d < 0 || d > 9) throw new NumberFormatException("Invalid integer value");
+            if (d < 0 || d > 9) {
+                throw new NumberFormatException("Invalid integer value");
+            }
             v = v * 10 + d;
         }
         return neg ? -v : v;
     }
 
+    /**
+     * Parses a signed decimal integer and checks its range before narrowing.
+     *
+     * @param a buffer holding a non-empty UTF-8 value
+     * @param s inclusive start of the value
+     * @param e exclusive end of the value
+     * @return signed integer value
+     * @throws NumberFormatException if the input is malformed or outside the {@code int} range
+     */
     static int parseInt(final byte[] a, final int s, final int e) {
         final long v = parseLong(a, s, e);
         if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) {
@@ -211,10 +299,14 @@ final class TypeConverter {
     }
 
     /**
-     * Parses a {@link BigDecimal}. Plain decimal notation with up to eighteen
-     * significant digits is built without any intermediate {@code String} or
-     * {@code BigInteger}; longer or exponent forms fall back to the exact
-     * {@code BigDecimal} constructor.
+     * Builds a decimal from an unscaled integer and a scale for plain values
+     * up to eighteen digits. Longer or exponent forms use {@link BigDecimal#BigDecimal(String)}.
+     *
+     * @param a buffer holding a non-empty UTF-8 value
+     * @param s inclusive start of the value
+     * @param e exclusive end of the value
+     * @return exact decimal value with the parsed scale
+     * @throws NumberFormatException if the input is not a decimal
      */
     static BigDecimal parseDecimal(final byte[] a, final int s, final int e) {
         int i = s;
@@ -231,7 +323,9 @@ final class TypeConverter {
         for (; i < e; i++) {
             final int c = a[i] & 0xFF;
             if (c == '.') {
-                if (dot) return new BigDecimal(str(a, s, e));
+                if (dot) {
+                    return new BigDecimal(str(a, s, e));
+                }
                 dot = true;
                 continue;
             }
@@ -241,7 +335,9 @@ final class TypeConverter {
             }
             unscaled = unscaled * 10 + d;
             digits++;
-            if (dot) scale++;
+            if (dot) {
+                scale++;
+            }
         }
         if (digits == 0) {
             return new BigDecimal(str(a, s, e));
@@ -250,17 +346,25 @@ final class TypeConverter {
     }
 
     /**
-     * Parses a boolean: {@code true}/{@code false} (case-insensitive) or
-     * {@code 1}/{@code 0}.
+     * Accepts case-insensitive {@code true} and {@code false} or a single
+     * digit {@code 1} or {@code 0}.
      *
-     * @throws XmlException if the text is not a recognised boolean
+     * @param a buffer holding a non-empty UTF-8 value
+     * @param s inclusive start of the value
+     * @param e exclusive end of the value
+     * @return the corresponding boolean value
+     * @throws XmlException if the input is outside the accepted forms
      */
     static boolean parseBoolean(final byte[] a, final int s, final int e) {
         final int len = e - s;
         if (len == 1) {
             final int c = a[s] & 0xFF;
-            if (c == '1') return true;
-            if (c == '0') return false;
+            if (c == '1') {
+                return true;
+            }
+            if (c == '0') {
+                return false;
+            }
         } else if (len == 4 && ci(a, s, 't') && ci(a, s + 1, 'r') && ci(a, s + 2, 'u') && ci(a, s + 3, 'e')) {
             return true;
         } else if (len == 5 && ci(a, s, 'f') && ci(a, s + 1, 'a') && ci(a, s + 2, 'l')
@@ -278,6 +382,12 @@ final class TypeConverter {
      * Parses an ISO-8601 {@link Instant}. The common layouts are parsed
      * arithmetically from the bytes; anything else delegates to
      * {@link Instant#parse} for an authoritative result or error.
+     *
+     * @param a buffer holding a non-empty UTF-8 value
+     * @param s inclusive start of the value
+     * @param e exclusive end of the value
+     * @return the parsed point on the UTC timeline
+     * @throws java.time.format.DateTimeParseException if the value is not a valid instant
      */
     static Instant parseInstant(final byte[] a, final int s, final int e) {
         final Instant fast = tryInstant(a, s, e);
@@ -289,7 +399,9 @@ final class TypeConverter {
      */
     private static Instant tryInstant(final byte[] a, final int s, final int e) {
         final int len = e - s;
-        if (len < 20) return null;
+        if (len < 20) {
+            return null;
+        }
         if (a[s + 4] != '-' || a[s + 7] != '-' || (a[s + 10] != 'T' && a[s + 10] != 't')
                 || a[s + 13] != ':' || a[s + 16] != ':') {
             return null;
@@ -313,25 +425,39 @@ final class TypeConverter {
             int digs = 0;
             while (p < e) {
                 final int d = (a[p] & 0xFF) - '0';
-                if (d < 0 || d > 9) break;
-                if (digs == 9) return null;
+                if (d < 0 || d > 9) {
+                    break;
+                }
+                if (digs == 9) {
+                    return null;
+                }
                 f = f * 10 + d;
                 digs++;
                 p++;
             }
-            if (digs == 0) return null;
+            if (digs == 0) {
+                return null;
+            }
             nanos = f * POW10[9 - digs];
         }
-        if (p >= e) return null;
+        if (p >= e) {
+            return null;
+        }
         final int cz = a[p] & 0xFF;
         long offset = 0;
         if (cz == 'Z' || cz == 'z') {
-            if (p + 1 != e) return null;
+            if (p + 1 != e) {
+                return null;
+            }
         } else if (cz == '+' || cz == '-') {
-            if (p + 6 != e || a[p + 3] != ':') return null;
+            if (p + 6 != e || a[p + 3] != ':') {
+                return null;
+            }
             final int oh = d2(a, p + 1);
             final int om = d2(a, p + 4);
-            if (oh < 0 || om < 0 || oh > 18 || om > 59 || (oh == 18 && om != 0)) return null;
+            if (oh < 0 || om < 0 || oh > 18 || om > 59 || (oh == 18 && om != 0)) {
+                return null;
+            }
             offset = (oh * 3600L + om * 60L) * (cz == '-' ? -1 : 1);
         } else {
             return null;
@@ -343,14 +469,18 @@ final class TypeConverter {
     private static int d2(final byte[] a, final int i) {
         final int h = (a[i] & 0xFF) - '0';
         final int l = (a[i + 1] & 0xFF) - '0';
-        if (h < 0 || h > 9 || l < 0 || l > 9) return -1;
+        if (h < 0 || h > 9 || l < 0 || l > 9) {
+            return -1;
+        }
         return h * 10 + l;
     }
 
     private static int d4(final byte[] a, final int i) {
         final int h = d2(a, i);
         final int l = d2(a, i + 2);
-        if (h < 0 || l < 0) return -1;
+        if (h < 0 || l < 0) {
+            return -1;
+        }
         return h * 100 + l;
     }
 

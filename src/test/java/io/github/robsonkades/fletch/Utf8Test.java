@@ -12,13 +12,13 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Random;
+
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -34,7 +34,9 @@ class Utf8Test {
                     for (int end = pos; end <= a.length; end++) {
                         int expected = start;
                         while (expected < end && (a[expected] & 0xFF) >= 0x20
-                                && (a[expected] & 0xFF) < 0x80 && a[expected] != ']') expected++;
+                                && (a[expected] & 0xFF) < 0x80 && a[expected] != ']') {
+                            expected++;
+                        }
                         assertEquals(expected, Swar.asciiEnd(a, start, end));
                     }
                 }
@@ -55,12 +57,12 @@ class Utf8Test {
 
     @Test
     void unicodeBoundariesMatchXml10AcrossBothValidationModes() {
-        for (int cp : new int[] {0, 8, 9, 10, 13, 31, 32, 127, 128, 0x7FF, 0x800,
+        for (int cp : new int[]{0, 8, 9, 10, 13, 31, 32, 127, 128, 0x7FF, 0x800,
                 0xD7FF, 0xD800, 0xDFFF, 0xE000, 0xFFFD, 0xFFFE, 0xFFFF, 0x10000, 0x10FFFF}) {
             final byte[] a = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
             // Unpaired UTF-16 surrogates are replaced by String.getBytes; test their UTF-8 encoding explicitly.
             final byte[] encoded = cp >= 0xD800 && cp <= 0xDFFF
-                    ? new byte[] {(byte) (0xE0 | cp >> 12), (byte) (0x80 | (cp >> 6 & 63)), (byte) (0x80 | (cp & 63))} : a;
+                    ? new byte[]{(byte) (0xE0 | cp >> 12), (byte) (0x80 | (cp >> 6 & 63)), (byte) (0x80 | (cp & 63))} : a;
             final boolean expected = xmlChar(cp);
             assertEquals(expected, Utf8.invalidXml(encoded, 0, encoded.length, false) < 0, "code point " + cp);
             assertEquals(expected, Utf8.invalidXml(encoded, 0, encoded.length, true) < 0, "code point " + cp);

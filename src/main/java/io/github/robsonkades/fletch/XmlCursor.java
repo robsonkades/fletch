@@ -21,37 +21,39 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Declarative, order-tolerant XML cursor for streaming extraction.
+ * Reads the direct children and attributes of one XML scope.
  *
- * <p><b>Contract</b>: when an {@link XmlExtractor} is invoked, the cursor
- * is positioned at the start tag of the element to extract. All navigation
- * methods may advance the byte-level scan and return typed results — no raw
- * event loop is ever exposed to the caller. {@link #exists} preserves the
- * matching occurrence for a subsequent read.
+ * <p>The outer cursor passed to an {@link Xml#extract(String, XmlExtractor) extraction}
+ * starts before the document element. Choose the root with {@link #child}.
+ * A nested cursor starts on the selected element. Use it only for the
+ * duration of its extractor callback.
  *
  * <h2>Name matching</h2>
- * <p>Parsing is not namespace-aware: elements are matched by their raw tag
- * name. Documents with a default (unprefixed) namespace match by plain local
- * name; for prefixed elements the prefix is part of the name to match
- * (e.g. {@code cursor.child("soap:Body", ...)}).
+ * <p>Supply literal names, including any prefix. For example,
+ * {@code cursor.child("soap:Body", ...)} matches that spelling regardless
+ * of the namespace URI bound to {@code soap}. Unprefixed elements match
+ * by local name even when a default namespace is in scope.
  *
- * <h2>Ordering</h2>
- * <p>Requests may address the direct children of an element in any order,
- * regardless of the order they appear in the source XML. It stays a single
- * forward pass and buffers only what it must: a read that follows document
- * order is served straight from the stream, while a read targeting a child
- * that appears later causes the children scanned past to be buffered, so a
- * later request for one of them is still answered. Each element is served at
- * most once — requesting the same name again returns the next occurrence, or
- * {@code null} when there is none.
+ * <h2>Ordering and consumption</h2>
+ * <p>Read siblings in any order. The cursor records byte ranges for children
+ * it passes and replays them on demand. Each read consumes one matching
+ * occurrence, even if its value is blank or the extractor returns {@code null}.
+ * {@link #children} consumes all remaining matches. {@link #exists} checks
+ * presence without consuming a match.
  *
- * <h2>Misses and scope</h2>
- * <p>An absent element yields {@code null} (or an empty list for
- * {@link #children}) in any position. A request that finds no match has
- * scanned to the end of the enclosing element, buffering any non-matching
- * children it passed, so later requests for those still succeed.
- * {@link #skip} discards the rest of the current element's content: after it,
- * every request reports absence. The cursor never leaks into the parent scope.
+ * <p>A miss leaves other names available, even if the scan has reached the
+ * end of the enclosing element. {@link #skip} discards all unread children,
+ * including saved occurrences. The current element's name and attributes
+ * remain readable. Child navigation never enters the parent's scope.
+ *
+ * <pre>{@code
+ * String xml = "<r><item>A</item><item>B</item><total>2</total></r>";
+ * String first = Xml.extract(xml, doc -> doc.child("r", r -> {
+ *     int count = r.value("total", int.class);
+ *     return count > 0 && r.exists("item") ? r.value("item", String.class) : null;
+ * }));
+ * // first is "A"
+ * }</pre>
  *
  * <h2>Thread safety</h2>
  * <p>A cursor instance is bound to one parse call and must not be shared
@@ -81,7 +83,7 @@ public interface XmlCursor {
      * @param name non-null direct child tag name
      * @return whether an unread matching child exists, even if empty
      * @throws NullPointerException          if name is null
-     * @throws XmlException                  if scanning fails, a resource limit is exceeded or the cursor is out of scope
+     * @throws XmlException                  if scanning fails, a limit is exceeded or the cursor is out of scope
      * @throws UnsupportedOperationException if an external implementation does not support probing
      */
     default boolean exists(final String name) {
@@ -94,16 +96,15 @@ public interface XmlCursor {
      * extracts its content using the supplied extractor.
      *
      * <p>Returns {@code null} when no such child exists in the enclosing
-     * container. Non-matching siblings are skipped without allocating
-     * intermediate objects; a sibling scanned past to reach a later request is
-     * buffered so it can still be read afterwards.
+     * container. The extractor can return before reading the entire child.
+     * The parent resumes at the next sibling and retains earlier unread siblings.
      *
      * @param <T>       the result type produced by the extractor
      * @param name      tag name of the direct child element to navigate to
      * @param extractor extraction logic invoked with the cursor positioned at
      *                  the child's start tag
      * @return the extractor's result, or {@code null} when the element is absent
-     * @throws XmlException on stream errors
+     * @throws XmlException if scanning fails, a limit is exceeded or the cursor is used out of scope
      */
     <T> T child(String name, XmlExtractor<T> extractor);
 
@@ -120,7 +121,7 @@ public interface XmlCursor {
      * @param extractor extraction logic invoked once per matching child
      * @return a mutable list with one entry per match, in document order;
      * empty when there are none
-     * @throws XmlException on stream errors
+     * @throws XmlException if scanning fails, a limit is exceeded or the cursor is used out of scope
      */
     <T> List<T> children(String name, XmlExtractor<T> extractor);
 
@@ -142,15 +143,20 @@ public interface XmlCursor {
      * an absent result throws {@link NullPointerException}. Floating-point
      * conversion follows the JDK, including NaN, infinities and overflow.
      *
-     * <p>Surrounding whitespace is trimmed; CDATA sections, entity references
-     * and text interleaved with child elements are assembled transparently.
+     * <p>Text includes descendant text and CDATA. The scanner decodes entity
+     * references in ordinary text, drops whitespace-only text runs between
+     * markup and trims the assembled result. A blank result consumes this
+     * occurrence without attempting conversion.
      *
      * @param <T>  the target type
      * @param name tag name of the direct child element to read
      * @param type the class to convert the text to
      * @return the converted value, or {@code null} when the element is absent
      * or empty
-     * @throws XmlException on stream errors or for unsupported target types
+     * @throws XmlException if scanning fails, a limit is exceeded, the target is unsupported
+     *                      or the text is an invalid boolean
+     * @throws IllegalArgumentException if a number, character, UUID or enum constant is invalid
+     * @throws java.time.format.DateTimeParseException if a temporal value is invalid
      */
     <T> T value(String name, Class<T> type);
 
@@ -193,8 +199,10 @@ public interface XmlCursor {
      * @throws NullPointerException if either function is null, before navigating
      * @throws XmlException         if parsing or a resource limit fails
      */
-    default <T> T valueWith(final String name, final Function<? super String, ? extends T> converter,
-                            final Supplier<? extends T> fallback) {
+    default <T> T valueWith(
+            final String name, final Function<? super String, ? extends T> converter,
+            final Supplier<? extends T> fallback
+    ) {
         Objects.requireNonNull(converter, "converter");
         Objects.requireNonNull(fallback, "fallback");
         final String text = value(name, String.class);
@@ -207,16 +215,19 @@ public interface XmlCursor {
      * {@code CPF | CNPJ | idEstrangeiro}.
      *
      * <p>The scan stops at the first matching element in <em>document
-     * order</em> (the order of {@code names} does not establish priority);
-     * remaining alternatives are never visited. Returns {@code null} when
-     * none of the alternatives is present.
+     * order</em>. A blank first match yields {@code null} and leaves later
+     * alternatives available. {@link XmlMapping.Builder#firstOf}
+     * waits for the first non-blank value.
      *
      * @param <T>   the target type (same conversions as {@link #value})
      * @param type  the class to convert the text to
      * @param names tag names accepted as alternatives
      * @return the converted value of the first alternative found, or
-     * {@code null} when none is present
-     * @throws XmlException on stream errors or for unsupported target types
+     * {@code null} when no match remains or the first match is blank
+     * @throws XmlException if scanning fails, a limit is exceeded, the target is unsupported
+     *                      or the text is an invalid boolean
+     * @throws IllegalArgumentException if a number, character, UUID or enum constant is invalid
+     * @throws java.time.format.DateTimeParseException if a temporal value is invalid
      */
     <T> T firstOf(Class<T> type, String... names);
 
@@ -240,15 +251,19 @@ public interface XmlCursor {
 
     /**
      * Reads an attribute of the current element, converting it to the requested
-     * type. Attributes are snapshotted when the cursor enters the element, so
-     * this may be called before or after navigating to children. Returns
-     * {@code null} when the attribute is absent or empty.
+     * type. Reads are repeatable before and after child navigation. Literal
+     * tabs and line breaks are normalized to spaces without trimming, so
+     * whitespace alone is a value. The document cursor has no attributes.
      *
      * @param <T>  the target type (same conversions as {@link #value})
      * @param name the attribute name
      * @param type the class to convert the attribute text to
      * @return the converted value, or {@code null} when the attribute is
      * absent or empty
+     * @throws XmlException if scanning fails, a limit is exceeded, the target is unsupported
+     *                      or the text is an invalid boolean
+     * @throws IllegalArgumentException if a number, character, UUID or enum constant is invalid
+     * @throws java.time.format.DateTimeParseException if a temporal value is invalid
      */
     <T> T attribute(String name, Class<T> type);
 
@@ -287,8 +302,10 @@ public interface XmlCursor {
      * @throws NullPointerException if either function is null, before reading
      * @throws XmlException         if parsing or a resource limit fails
      */
-    default <T> T attributeWith(final String name, final Function<? super String, ? extends T> converter,
-                                final Supplier<? extends T> fallback) {
+    default <T> T attributeWith(
+            final String name, final Function<? super String, ? extends T> converter,
+            final Supplier<? extends T> fallback
+    ) {
         Objects.requireNonNull(converter, "converter");
         Objects.requireNonNull(fallback, "fallback");
         final String text = attribute(name, String.class);
@@ -298,18 +315,21 @@ public interface XmlCursor {
     /**
      * Returns the tag name of the element the cursor is positioned at.
      *
-     * @return the current element's tag name
+     * @return the raw name including any prefix, or {@code null} on the outer document cursor
      */
     String name();
 
     /**
      * Reads the entire current element, including its tags, and consumes its
      * remaining children. On the outer cursor this selects the remaining document
-     * element. The returned String preserves source spelling after input decoding.
-     * Namespace declarations inherited from ancestors are outside the fragment.
+     * element. A partial read of the current element still yields its complete
+     * markup. The returned string preserves source spelling after input decoding,
+     * including entity references and CDATA delimiters. Inherited namespace
+     * declarations are outside the fragment. Attributes remain available.
      *
      * @return an independent XML String, or null on an exhausted document cursor
-     * @throws XmlException                  on a scanning error or if the fragment exceeds {@link XmlLimits#maxFragmentBytes()}
+     * @throws XmlException if used out of scope, scanning fails or the fragment exceeds
+     *                      {@link XmlLimits#maxFragmentBytes()}
      * @throws UnsupportedOperationException if an external cursor lacks access to the source XML
      */
     default String elementXml() {
@@ -317,11 +337,10 @@ public interface XmlCursor {
     }
 
     /**
-     * Skips the current element and all its descendants, positioning the
-     * scan after the matching end tag. The element's scope is
-     * consumed: subsequent requests report absence.
-     *
-     * @throws XmlException on stream errors
+     * Discards the remaining children in this scope, including saved siblings.
+     * Later child reads report absence. On an element cursor, {@link #name()}
+     * and {@link #attribute} remain available. A parent resuming a live scan
+     * can still encounter errors while advancing past the skipped content.
      */
     void skip();
 }

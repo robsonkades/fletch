@@ -12,14 +12,16 @@
  */
 package io.github.robsonkades.fletch;
 
+import java.nio.charset.StandardCharsets;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.nio.charset.StandardCharsets;
-
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class XmlAttributeDuplicatesTest {
     private static final XmlExtractor<String> VALUE = d -> d.child("r", r -> r.value("v", String.class));
@@ -59,8 +61,10 @@ class XmlAttributeDuplicatesTest {
         for (int seed = 0; seed < 3; seed++) {
             final int s = seed;
             assertEquals("ok", engine.extract(new XmlMappingTest.Drip(valid, seed)), "seed " + seed);
-            assertTrue(assertThrows(XmlException.class,
-                    () -> engine.extract(new XmlMappingTest.Drip(invalid, s)), "seed " + seed)
+            assertTrue(assertThrows(
+                    XmlException.class,
+                    () -> engine.extract(new XmlMappingTest.Drip(invalid, s)), "seed " + seed
+            )
                     .getMessage().startsWith("Duplicate attribute"));
             assertEquals("ok", engine.extract(new XmlMappingTest.Drip(valid, seed)), "after failure, seed " + seed);
         }
@@ -70,7 +74,7 @@ class XmlAttributeDuplicatesTest {
     void repeatedNamesOnDifferentElementsAndDocumentsDoNotLeakState() {
         final XmlMappingEngine<String> engine = mapping().newEngine();
         final XmlCursorEngine cursor = new XmlCursorEngine();
-        for (int count : new int[] {1024, 9, 65, 1, 17, 0, 9}) {
+        for (int count : new int[]{1024, 9, 65, 1, 17, 0, 9}) {
             final String attrs = attributes(count);
             final String xml = "<r" + attrs + "><ignored" + attrs + "/><v" + attrs + ">ok</v></r>";
             assertEquals("ok", engine.extract(xml), "count " + count);
@@ -108,7 +112,9 @@ class XmlAttributeDuplicatesTest {
 
     private static String attributes(final int count) {
         final StringBuilder result = new StringBuilder();
-        for (int i = 0; i < count; i++) result.append(' ').append(name(i)).append("='x'");
+        for (int i = 0; i < count; i++) {
+            result.append(' ').append(name(i)).append("='x'");
+        }
         return result.toString();
     }
 

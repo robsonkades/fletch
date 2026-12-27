@@ -10,13 +10,6 @@
  */
 package io.github.robsonkades.fletch;
 
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.ValueSource;
-
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -35,7 +28,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ValueConversionTest {
     private static final DateTimeFormatter BR_DATE = DateTimeFormatter
@@ -65,18 +69,21 @@ class ValueConversionTest {
     }
 
     static Stream<Arguments> builtInValues() {
-        return Stream.concat(AdditionalTypeConverterTest.values(), Stream.of(
-                Arguments.of("2026-09-18T12:00:00Z", Instant.class, Instant.parse("2026-09-18T12:00:00Z")),
-                Arguments.of("12.50", BigDecimal.class, new BigDecimal("12.50")),
-                Arguments.of("ACTIVE", Status.class, Status.ACTIVE),
-                Arguments.of("ação", String.class, "ação"),
-                Arguments.of("123", Integer.class, 123),
-                Arguments.of("456", Long.class, 456L),
-                Arguments.of("1.5", Double.class, 1.5),
-                Arguments.of("true", Boolean.class, true)));
+        return Stream.concat(
+                AdditionalTypeConverterTest.values(), Stream.of(
+                        Arguments.of("2026-09-18T12:00:00Z", Instant.class, Instant.parse("2026-09-18T12:00:00Z")),
+                        Arguments.of("12.50", BigDecimal.class, new BigDecimal("12.50")),
+                        Arguments.of("ACTIVE", Status.class, Status.ACTIVE),
+                        Arguments.of("ação", String.class, "ação"),
+                        Arguments.of("123", Integer.class, 123),
+                        Arguments.of("456", Long.class, 456L),
+                        Arguments.of("1.5", Double.class, 1.5),
+                        Arguments.of("true", Boolean.class, true)
+                )
+        );
     }
 
-    enum Status { ACTIVE }
+    enum Status {ACTIVE}
 
     @ParameterizedTest
     @MethodSource("builtInValues")
@@ -84,11 +91,13 @@ class ValueConversionTest {
             final String text, final Class<?> type, final Object expected) {
         final String xml = "<r a=\"" + text + "\"><second>" + text + "</second>"
                 + "<v> <![CDATA[" + text + "]]> </v></r>";
-        final XmlExtractor<List<Object>> extractor = doc -> doc.child("r", r -> {
-            final Object value = r.value("v", type); // Read past second; firstOf must replay it.
-            final Object alternative = r.firstOf(type, "first", "second");
-            return List.of(value, alternative, r.attribute("a", type));
-        });
+        final XmlExtractor<List<Object>> extractor = doc -> doc.child(
+                "r", r -> {
+                    final Object value = r.value("v", type); // Read past second; firstOf must replay it.
+                    final Object alternative = r.firstOf(type, "first", "second");
+                    return List.of(value, alternative, r.attribute("a", type));
+                }
+        );
         final XmlMapping<List<Object>> mapping = Xml.mapping(() -> new Object[3])
                 .text("/r/v", (d, v) -> d[0] = v.as(type))
                 .firstOf((d, v) -> d[1] = v.as(type), "/r/first", "/r/second")
@@ -106,8 +115,12 @@ class ValueConversionTest {
         final XmlMapping<Object> mapping = Xml.mapping(() -> new Object[1])
                 .text("/r/v", (d, v) -> d[0] = v.as(type)).build(d -> d[0]);
         for (final Input input : Input.values()) {
-            assertThrows(failure, () -> input.read("<r><v>" + text + "</v></r>",
-                    doc -> doc.child("r", r -> r.value("v", type)), mapping), input.name());
+            assertThrows(
+                    failure, () -> input.read(
+                            "<r><v>" + text + "</v></r>",
+                            doc -> doc.child("r", r -> r.value("v", type)), mapping
+                    ), input.name()
+            );
         }
     }
 
@@ -116,26 +129,32 @@ class ValueConversionTest {
     void oneCustomFunctionWorksForAttributesTextAndChoices(final Input input) {
         final String xml = "<r a=\"18/09/2026\"><second>20/09/2026</second>"
                 + "<v> 19/09/2026 </v></r>";
-        final XmlExtractor<List<LocalDate>> extractor = doc -> doc.child("r", r -> {
-            final LocalDate value = r.valueWith("v", READ_DATE);
-            final LocalDate alternative = r.firstOfWith(READ_DATE, "first", "second");
-            return List.of(r.attributeWith("a", READ_DATE), value, alternative);
-        });
+        final XmlExtractor<List<LocalDate>> extractor = doc -> doc.child(
+                "r", r -> {
+                    final LocalDate value = r.valueWith("v", READ_DATE);
+                    final LocalDate alternative = r.firstOfWith(READ_DATE, "first", "second");
+                    return List.of(r.attributeWith("a", READ_DATE), value, alternative);
+                }
+        );
         final XmlMapping<List<LocalDate>> mapping = Xml.mapping(() -> new LocalDate[3])
                 .attr("/r@a", (d, v) -> d[0] = v.convert(READ_DATE))
                 .text("/r/v", (d, v) -> d[1] = v.convert(READ_DATE))
                 .firstOf((d, v) -> d[2] = v.convert(READ_DATE), "/r/first", "/r/second")
                 .build(Arrays::asList);
-        assertEquals(List.of(LocalDate.of(2026, 9, 18), LocalDate.of(2026, 9, 19), LocalDate.of(2026, 9, 20)),
-                input.read(xml, extractor, mapping));
+        assertEquals(
+                List.of(LocalDate.of(2026, 9, 18), LocalDate.of(2026, 9, 19), LocalDate.of(2026, 9, 20)),
+                input.read(xml, extractor, mapping)
+        );
     }
 
     @ParameterizedTest
     @EnumSource(Input.class)
     void functionsReceiveDecodedTextWithExistingWhitespaceRules(final Input input) {
         final String xml = "<r a=\" Café\t&amp;&#10;😀 \"><v> \r\n A&amp;<![CDATA[<B>]]>😀 \t </v></r>";
-        final XmlExtractor<List<String>> extractor = doc -> doc.child("r", r ->
-                List.of(r.valueWith("v", Function.identity()), r.attributeWith("a", Function.identity())));
+        final XmlExtractor<List<String>> extractor = doc -> doc.child(
+                "r", r ->
+                        List.of(r.valueWith("v", Function.identity()), r.attributeWith("a", Function.identity()))
+        );
         final XmlMapping<List<String>> mapping = Xml.mapping(() -> new String[2])
                 .text("/r/v", (d, v) -> d[0] = v.convert(Function.identity()))
                 .attr("/r@a", (d, v) -> d[1] = v.convert(Function.identity()))
@@ -146,12 +165,17 @@ class ValueConversionTest {
     @ParameterizedTest
     @EnumSource(Input.class)
     void absentEmptyAndBlankTextNeverInvokeTheConverter(final Input input) {
-        final Function<String, String> forbidden = text -> { throw new AssertionError("Unexpected conversion: " + text); };
+        final Function<String, String> forbidden = text -> {
+            throw new AssertionError("Unexpected conversion: " + text);
+        };
         final String xml = "<r a=\"\"><empty/><blank> \n\t </blank></r>";
-        final XmlExtractor<List<String>> extractor = doc -> doc.child("r", r -> Arrays.asList(
-                r.valueWith("empty", forbidden), r.valueWith("blank", forbidden),
-                r.valueWith("missing", forbidden), r.attributeWith("a", forbidden),
-                r.attributeWith("missing", forbidden), r.firstOfWith(forbidden, "absent", "absent2")));
+        final XmlExtractor<List<String>> extractor = doc -> doc.child(
+                "r", r -> Arrays.asList(
+                        r.valueWith("empty", forbidden), r.valueWith("blank", forbidden),
+                        r.valueWith("missing", forbidden), r.attributeWith("a", forbidden),
+                        r.attributeWith("missing", forbidden), r.firstOfWith(forbidden, "absent", "absent2")
+                )
+        );
         final XmlMapping<List<String>> mapping = Xml.mapping(() -> new String[6])
                 .text("/r/empty", (d, v) -> d[0] = v.convert(forbidden))
                 .text("/r/blank", (d, v) -> d[1] = v.convert(forbidden))
@@ -166,10 +190,14 @@ class ValueConversionTest {
     @ParameterizedTest
     @EnumSource(Input.class)
     void whitespaceOnlyAttributesRemainValuesForCustomConversion(final Input input) {
-        final String result = input.read("<r a=\" \t \"/>",
+        final String result = input.read(
+                "<r a=\" \t \"/>",
                 doc -> doc.child("r", r -> r.attributeWith("a", text -> "[" + text + "]")),
-                Xml.mapping(() -> new String[1]).attr("/r@a", (d, v) ->
-                        d[0] = v.convert(text -> "[" + text + "]")).build(d -> d[0]));
+                Xml.mapping(() -> new String[1]).attr(
+                        "/r@a", (d, v) ->
+                                d[0] = v.convert(text -> "[" + text + "]")
+                ).build(d -> d[0])
+        );
         assertEquals("[   ]", result);
     }
 
@@ -178,14 +206,20 @@ class ValueConversionTest {
     void applicationExceptionsPropagateUnwrappedAndSubsequentExtractionsWork(final Input input) {
         final var failure = new IllegalStateException("custom conversion rejected value");
         final Function<String, String> converter = text -> {
-            if ("bad".equals(text)) throw failure;
+            if ("bad".equals(text)) {
+                throw failure;
+            }
             return text;
         };
         final XmlExtractor<String> extractor = doc -> doc.child("r", r -> r.valueWith("v", converter));
         final XmlMapping<String> mapping = Xml.mapping(() -> new String[1])
                 .text("/r/v", (d, v) -> d[0] = v.convert(converter)).build(d -> d[0]);
-        assertSame(failure, assertThrows(IllegalStateException.class,
-                () -> input.read("<r><v>bad</v></r>", extractor, mapping)));
+        assertSame(
+                failure, assertThrows(
+                        IllegalStateException.class,
+                        () -> input.read("<r><v>bad</v></r>", extractor, mapping)
+                )
+        );
         assertEquals("good", input.read("<r><v>good</v></r>", extractor, mapping));
     }
 
@@ -194,73 +228,95 @@ class ValueConversionTest {
         final var mapping = Xml.mapping(() -> new LocalDate[1])
                 .text("/r/date", (d, v) -> d[0] = v.convert(READ_DATE)).build(d -> d[0]);
         try (var session = mapping.openSession()) {
-            assertThrows(java.time.format.DateTimeParseException.class,
-                    () -> session.extract("<r><date>31/02/2026</date></r>"));
+            assertThrows(
+                    java.time.format.DateTimeParseException.class,
+                    () -> session.extract("<r><date>31/02/2026</date></r>")
+            );
             assertEquals(LocalDate.of(2026, 9, 18), session.extract("<r><date>18/09/2026</date></r>"));
         }
     }
 
     @Test
     void nullFunctionsFailBeforeCursorNavigation() {
-        Xml.extract("<r a=\"1\"><v>2</v><alternative>3</alternative></r>", doc -> doc.child("r", r -> {
-            assertThrows(NullPointerException.class, () -> r.valueWith("v", null));
-            assertThrows(NullPointerException.class, () -> r.firstOfWith(null, "alternative", "other"));
-            assertThrows(NullPointerException.class, () -> r.attributeWith("a", null));
-            final Integer value = r.valueWith("v", Integer::valueOf);
-            final Integer alternative = r.firstOfWith(Integer::valueOf, "alternative", "other");
-            final Integer attribute = r.attributeWith("a", Integer::valueOf);
-            assertEquals(2, value);
-            assertEquals(3, alternative);
-            assertEquals(1, attribute);
-            return null;
-        }));
+        Xml.extract(
+                "<r a=\"1\"><v>2</v><alternative>3</alternative></r>", doc -> doc.child(
+                        "r", r -> {
+                            assertThrows(NullPointerException.class, () -> r.valueWith("v", null));
+                            assertThrows(NullPointerException.class, () -> r.firstOfWith(null, "alternative", "other"));
+                            assertThrows(NullPointerException.class, () -> r.attributeWith("a", null));
+                            final Integer value = r.valueWith("v", Integer::valueOf);
+                            final Integer alternative = r.firstOfWith(Integer::valueOf, "alternative", "other");
+                            final Integer attribute = r.attributeWith("a", Integer::valueOf);
+                            assertEquals(2, value);
+                            assertEquals(3, alternative);
+                            assertEquals(1, attribute);
+                            return null;
+                        }
+                )
+        );
     }
 
     @Test
     void nullMappingFunctionsAndTypesFailAtTheCallSite() {
-        final var mapping = Xml.mapping(() -> new String[1]).text("/r/v", (d, v) -> {
-            assertThrows(NullPointerException.class, () -> v.convert(null));
-            assertThrows(NullPointerException.class, () -> v.as(null));
-            d[0] = v.convert(Function.identity());
-        }).build(d -> d[0]);
+        final var mapping = Xml.mapping(() -> new String[1]).text(
+                "/r/v", (d, v) -> {
+                    assertThrows(NullPointerException.class, () -> v.convert(null));
+                    assertThrows(NullPointerException.class, () -> v.as(null));
+                    d[0] = v.convert(Function.identity());
+                }
+        ).build(d -> d[0]);
         assertEquals("ok", Xml.extract("<r><v>ok</v></r>", mapping));
     }
 
     @Test
     void nullConverterResultsConsumeOnlyTheSelectedOccurrence() {
         final var calls = new AtomicInteger();
-        final Function<String, String> converter = text -> { calls.incrementAndGet(); return null; };
-        Xml.extract("<r><second>one</second><first>two</first><v>three</v><v>four</v></r>",
-                doc -> doc.child("r", r -> {
-                    assertNull(r.firstOfWith(converter, "first", "second"));
-                    assertEquals("two", r.valueWith("first", Function.identity()));
-                    assertNull(r.valueWith("v", converter));
-                    assertEquals("four", r.valueWith("v", Function.identity()));
-                    return null;
-                }));
+        final Function<String, String> converter = text -> {
+            calls.incrementAndGet();
+            return null;
+        };
+        Xml.extract(
+                "<r><second>one</second><first>two</first><v>three</v><v>four</v></r>",
+                doc -> doc.child(
+                        "r", r -> {
+                            assertNull(r.firstOfWith(converter, "first", "second"));
+                            assertEquals("two", r.valueWith("first", Function.identity()));
+                            assertNull(r.valueWith("v", converter));
+                            assertEquals("four", r.valueWith("v", Function.identity()));
+                            return null;
+                        }
+                )
+        );
         assertEquals(2, calls.get());
     }
 
     @Test
     void emptyFirstAlternativeDoesNotInvokeAConverterOrFallThrough() {
-        Xml.extract("<r><second/><first>two</first></r>", doc -> doc.child("r", r -> {
-            assertNull(r.firstOfWith(text -> { throw new AssertionError(text); }, "first", "second"));
-            assertEquals("two", r.valueWith("first", Function.identity()));
-            return null;
-        }));
+        Xml.extract(
+                "<r><second/><first>two</first></r>", doc -> doc.child(
+                        "r", r -> {
+                            assertNull(r.firstOfWith(text -> {throw new AssertionError(text);}, "first", "second"));
+                            assertEquals("two", r.valueWith("first", Function.identity()));
+                            return null;
+                        }
+                )
+        );
     }
 
     @Test
     void genericFunctionsCanBuildDomainTypesAndReturnNullFromMappings() {
-        record Code(String value) {}
+        record Code(String value) {
+        }
         final Function<CharSequence, Code> converter = text -> new Code(text.toString());
-        final Object result = Xml.extract("<r><v>ABC</v></r>",
-                doc -> doc.child("r", r -> r.valueWith("v", converter)));
+        final Object result = Xml.extract(
+                "<r><v>ABC</v></r>",
+                doc -> doc.child("r", r -> r.valueWith("v", converter))
+        );
         assertEquals(new Code("ABC"), result);
         final XmlMapping<Code> mapping = Xml.mapping(() -> new Code[1])
                 .text("/r/v", (d, v) -> d[0] = v.convert(converter)).build(d -> d[0]);
         assertEquals(result, Xml.extract("<r><v>ABC</v></r>", mapping));
-        final XmlMapping<String> nullable = Xml.mapping(() -> new String[] {"initial"})
+        final XmlMapping<String> nullable = Xml.mapping(() -> new String[]{"initial"})
                 .text("/r/v", (d, v) -> d[0] = v.convert(text -> null)).build(d -> d[0]);
         assertNull(Xml.extract("<r><v>ABC</v></r>", nullable));
     }
@@ -272,14 +328,18 @@ class ValueConversionTest {
         final byte[] bytes = xml.getBytes(java.nio.charset.Charset.forName(encoding));
         final var mapping = Xml.mapping(() -> new String[1])
                 .text("/r/v", (d, v) -> d[0] = v.convert(text -> "[" + text + "]")).build(d -> d[0]);
-        assertEquals("[ação]", Xml.extract(bytes,
-                doc -> doc.child("r", r -> r.valueWith("v", text -> "[" + text + "]"))));
+        assertEquals(
+                "[ação]", Xml.extract(
+                        bytes,
+                        doc -> doc.child("r", r -> r.valueWith("v", text -> "[" + text + "]"))
+                )
+        );
         assertEquals("[ação]", Xml.extract(new ByteArrayInputStream(bytes), mapping));
     }
 
     @Test
     void xmlValidationAndLimitsRunBeforeCustomFunctions() {
-        final Function<String, String> forbidden = text -> { throw new AssertionError(text); };
+        final Function<String, String> forbidden = text -> {throw new AssertionError(text);};
         final var mapping = Xml.mapping(() -> new String[1])
                 .text("/r/v", (d, v) -> d[0] = v.convert(forbidden)).build(d -> d[0]);
         final XmlExtractor<String> extractor = doc -> doc.child("r", r -> r.valueWith("v", forbidden));
@@ -294,13 +354,19 @@ class ValueConversionTest {
 
     @Test
     void customFunctionsCanReenterExtractionWithoutCorruptingOuterValues() {
-        final Function<String, String> nested = text -> text + Xml.extract("<n><v>inner</v></n>",
-                doc -> doc.child("n", n -> n.valueWith("v", String::toUpperCase)));
+        final Function<String, String> nested = text -> text + Xml.extract(
+                "<n><v>inner</v></n>",
+                doc -> doc.child("n", n -> n.valueWith("v", String::toUpperCase))
+        );
         final var mapping = Xml.mapping(() -> new String[1])
                 .text("/r/v", (d, v) -> d[0] = v.convert(nested)).build(d -> d[0]);
         assertEquals("outerINNER", Xml.extract("<r><v>outer</v></r>", mapping));
-        assertEquals("outerINNER", Xml.extract("<r><v>outer</v></r>",
-                doc -> doc.child("r", r -> r.valueWith("v", nested))));
+        assertEquals(
+                "outerINNER", Xml.extract(
+                        "<r><v>outer</v></r>",
+                        doc -> doc.child("r", r -> r.valueWith("v", nested))
+                )
+        );
     }
 
     @Test
@@ -327,15 +393,50 @@ class ValueConversionTest {
     @Test
     void mappingByteAccessorsRemainAvailableWithoutDecodingText() {
         final XmlValue value = new XmlValue() {
-            @Override public String asString() { throw new AssertionError("Unexpected String allocation"); }
-            @Override public String asCanonical() { return asString(); }
-            @Override public long asLong() { return 17L; }
-            @Override public int asInt() { return 17; }
-            @Override public double asDouble() { return 17.0; }
-            @Override public BigDecimal asDecimal() { return BigDecimal.valueOf(17); }
-            @Override public boolean asBoolean() { return true; }
-            @Override public Instant asInstant() { return Instant.EPOCH; }
-            @Override public <E extends Enum<E>> E asEnum(final Class<E> type) { return Enum.valueOf(type, "ACTIVE"); }
+            @Override
+            public String asString() {
+                throw new AssertionError("Unexpected String allocation");
+            }
+
+            @Override
+            public String asCanonical() {
+                return asString();
+            }
+
+            @Override
+            public long asLong() {
+                return 17L;
+            }
+
+            @Override
+            public int asInt() {
+                return 17;
+            }
+
+            @Override
+            public double asDouble() {
+                return 17.0;
+            }
+
+            @Override
+            public BigDecimal asDecimal() {
+                return BigDecimal.valueOf(17);
+            }
+
+            @Override
+            public boolean asBoolean() {
+                return true;
+            }
+
+            @Override
+            public Instant asInstant() {
+                return Instant.EPOCH;
+            }
+
+            @Override
+            public <E extends Enum<E>> E asEnum(final Class<E> type) {
+                return Enum.valueOf(type, "ACTIVE");
+            }
         };
         assertEquals(17, value.as(Integer.class));
         assertEquals(17, value.as(int.class));
@@ -354,8 +455,12 @@ class ValueConversionTest {
         final var mapping = Xml.mapping(() -> new Integer[1])
                 .text("/r/v", (d, v) -> d[0] = v.as(int.class)).build(d -> d[0]);
         for (final Input input : Input.values()) {
-            assertNull(input.read("<r><v> </v></r>",
-                    doc -> doc.child("r", r -> r.value("v", int.class)), mapping), input.name());
+            assertNull(
+                    input.read(
+                            "<r><v> </v></r>",
+                            doc -> doc.child("r", r -> r.value("v", int.class)), mapping
+                    ), input.name()
+            );
         }
     }
 
@@ -368,8 +473,8 @@ class ValueConversionTest {
         };
         final XmlMapping<List<String>> mapping = Xml.mapping(() -> new ArrayList<String>())
                 .group("/r/item", () -> new String[1], (d, item) -> d.add(item[0]))
-                    .firstOf((d, v) -> d[0] = v.convert(converter), "a", "b")
-                    .endGroup()
+                .firstOf((d, v) -> d[0] = v.convert(converter), "a", "b")
+                .endGroup()
                 .build(d -> d);
         final String xml = "<r><item><a/><b>ok</b></item>"
                 + "<item><a>null</a><b>ignored</b></item><item><a>again</a></item></r>";

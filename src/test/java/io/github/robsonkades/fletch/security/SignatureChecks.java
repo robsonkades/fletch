@@ -5,6 +5,24 @@
  */
 package io.github.robsonkades.fletch.security;
 
+import java.math.BigInteger;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.time.Instant;
+import java.util.Date;
+import java.util.List;
+import javax.xml.crypto.dsig.CanonicalizationMethod;
+import javax.xml.crypto.dsig.DigestMethod;
+import javax.xml.crypto.dsig.SignatureMethod;
+import javax.xml.crypto.dsig.XMLSignature;
+import javax.xml.crypto.dsig.XMLSignatureFactory;
+import javax.xml.crypto.dsig.dom.DOMSignContext;
+import javax.xml.crypto.dsig.dom.DOMValidateContext;
+import javax.xml.crypto.dsig.spec.C14NMethodParameterSpec;
+import javax.xml.crypto.dsig.spec.TransformParameterSpec;
+
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
@@ -18,32 +36,19 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
-import javax.xml.crypto.dsig.CanonicalizationMethod;
-import javax.xml.crypto.dsig.DigestMethod;
-import javax.xml.crypto.dsig.SignatureMethod;
-import javax.xml.crypto.dsig.Transform;
-import javax.xml.crypto.dsig.XMLSignature;
-import javax.xml.crypto.dsig.XMLSignatureFactory;
-import javax.xml.crypto.dsig.dom.DOMSignContext;
-import javax.xml.crypto.dsig.dom.DOMValidateContext;
-import javax.xml.crypto.dsig.spec.C14NMethodParameterSpec;
-import javax.xml.crypto.dsig.spec.TransformParameterSpec;
-import java.math.BigInteger;
-import java.security.KeyPairGenerator;
-import java.security.PrivateKey;
-import java.security.cert.X509Certificate;
-import java.security.spec.ECGenParameterSpec;
-import java.time.Instant;
-import java.util.Date;
-import java.util.List;
-
 import static io.github.robsonkades.fletch.security.ParserChecks.dom;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** Extend in a JUnit test to apply the signed-envelope contract to another offline implementation. */
+/**
+ * Extend in a JUnit test to apply the signed-envelope contract to another offline implementation.
+ */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public abstract class SignatureChecks {
-    /** Return the authenticated amount, or throw SecurityException on policy or signature failure. */
+    /**
+     * Return the authenticated amount, or throw SecurityException on policy or signature failure.
+     */
     protected abstract String readAmount(Document document, X509Certificate pin) throws Exception;
 
     private static final String NS = "urn:fixture:orders";
@@ -52,7 +57,9 @@ public abstract class SignatureChecks {
     private static final String ID = "order-1";
     private static final String REF = "#" + ID;
 
-    private record Identity(PrivateKey key, X509Certificate certificate) {}
+    private record Identity(PrivateKey key, X509Certificate certificate) {
+    }
+
     private Identity trusted;
     private Identity foreign;
 
@@ -67,9 +74,11 @@ public abstract class SignatureChecks {
         generator.initialize(new ECGenParameterSpec("secp256r1"));
         var pair = generator.generateKeyPair();
         var name = new X500Name("CN=XML Fixture");
-        var builder = new JcaX509v3CertificateBuilder(name, BigInteger.valueOf(serial),
+        var builder = new JcaX509v3CertificateBuilder(
+                name, BigInteger.valueOf(serial),
                 Date.from(Instant.parse("2020-01-01T00:00:00Z")), Date.from(Instant.parse("2099-01-01T00:00:00Z")),
-                name, pair.getPublic());
+                name, pair.getPublic()
+        );
         var holder = builder.build(new JcaContentSignerBuilder("SHA256withECDSA").build(pair.getPrivate()));
         var certificate = new JcaX509CertificateConverter().getCertificate(holder);
         certificate.verify(pair.getPublic());
@@ -83,10 +92,14 @@ public abstract class SignatureChecks {
         context.setDefaultNamespacePrefix("ds");
         context.setIdAttributeNS(amount(doc), null, "Id");
         var transform = factory.newTransform(C14N, (TransformParameterSpec) null);
-        var reference = factory.newReference(REF, factory.newDigestMethod(DigestMethod.SHA256, null),
-                List.of(transform), null, null);
-        var info = factory.newSignedInfo(factory.newCanonicalizationMethod(C14N, (C14NMethodParameterSpec) null),
-                factory.newSignatureMethod(SignatureMethod.ECDSA_SHA256, null), List.of(reference));
+        var reference = factory.newReference(
+                REF, factory.newDigestMethod(DigestMethod.SHA256, null),
+                List.of(transform), null, null
+        );
+        var info = factory.newSignedInfo(
+                factory.newCanonicalizationMethod(C14N, (C14NMethodParameterSpec) null),
+                factory.newSignatureMethod(SignatureMethod.ECDSA_SHA256, null), List.of(reference)
+        );
         var keys = factory.getKeyInfoFactory();
         var keyInfo = keys.newKeyInfo(List.of(keys.newX509Data(List.of(identity.certificate()))));
         factory.newXMLSignature(info, keyInfo).sign(context);
@@ -104,7 +117,9 @@ public abstract class SignatureChecks {
     }
 
     private static void require(boolean condition, String reason) {
-        if (!condition) throw new SecurityException(reason);
+        if (!condition) {
+            throw new SecurityException(reason);
+        }
     }
 
     private static boolean authentic(Element signature, Element target, X509Certificate pin) throws Exception {
@@ -139,18 +154,28 @@ public abstract class SignatureChecks {
                 }
             }
         }
-        require(NS.equals(root.getNamespaceURI()) && "envelope".equals(root.getLocalName())
-                && root.getFirstChild() == target && root.getLastChild() == signature
-                && root.getChildNodes().getLength() == 2 && doc.getElementsByTagNameNS(NS, "amount").getLength() == 1,
-                "business structure");
-        require(target.getChildNodes().getLength() == 1 && target.getFirstChild().getNodeType() == Node.TEXT_NODE,
-                "non-scalar content");
-        require(ID.equals(target.getAttribute("Id")) && REF.equals(ds(doc, "Reference").getAttribute("URI")),
-                "reference");
-        require(SignatureMethod.ECDSA_SHA256.equals(ds(doc, "SignatureMethod").getAttribute("Algorithm"))
-                && DigestMethod.SHA256.equals(ds(doc, "DigestMethod").getAttribute("Algorithm"))
-                && C14N.equals(ds(doc, "CanonicalizationMethod").getAttribute("Algorithm"))
-                && C14N.equals(ds(doc, "Transform").getAttribute("Algorithm")), "algorithm");
+        require(
+                NS.equals(root.getNamespaceURI()) && "envelope".equals(root.getLocalName())
+                        && root.getFirstChild() == target && root.getLastChild() == signature
+                        && root.getChildNodes().getLength() == 2 && doc
+                        .getElementsByTagNameNS(NS, "amount")
+                        .getLength() == 1,
+                "business structure"
+        );
+        require(
+                target.getChildNodes().getLength() == 1 && target.getFirstChild().getNodeType() == Node.TEXT_NODE,
+                "non-scalar content"
+        );
+        require(
+                ID.equals(target.getAttribute("Id")) && REF.equals(ds(doc, "Reference").getAttribute("URI")),
+                "reference"
+        );
+        require(
+                SignatureMethod.ECDSA_SHA256.equals(ds(doc, "SignatureMethod").getAttribute("Algorithm"))
+                        && DigestMethod.SHA256.equals(ds(doc, "DigestMethod").getAttribute("Algorithm"))
+                        && C14N.equals(ds(doc, "CanonicalizationMethod").getAttribute("Algorithm"))
+                        && C14N.equals(ds(doc, "Transform").getAttribute("Algorithm")), "algorithm"
+        );
         require(authentic(signature, target, pin), "signature");
         return target.getTextContent();
     }

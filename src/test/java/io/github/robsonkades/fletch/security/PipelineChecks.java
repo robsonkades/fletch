@@ -5,15 +5,14 @@
  */
 package io.github.robsonkades.fletch.security;
 
-import io.github.robsonkades.fletch.Xml;
-import io.github.robsonkades.fletch.XmlException;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
-import org.w3c.dom.Document;
-import org.xml.sax.InputSource;
-import org.xml.sax.SAXParseException;
-
+import java.io.IOException;
+import java.io.StringReader;
+import java.io.StringWriter;
+import java.io.Writer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import javax.xml.transform.TransformerException;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMResult;
@@ -24,20 +23,33 @@ import javax.xml.transform.stream.StreamSource;
 import javax.xml.validation.Schema;
 import javax.xml.validation.SchemaFactory;
 import javax.xml.validation.Validator;
-import java.io.IOException;
-import java.io.StringReader;
-import java.io.StringWriter;
-import java.io.Writer;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.w3c.dom.Document;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXParseException;
+
+import io.github.robsonkades.fletch.Xml;
+import io.github.robsonkades.fletch.XmlException;
 
 import static io.github.robsonkades.fletch.security.ParserChecks.dom;
-import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.*;
+import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.LIMITS;
+import static io.github.robsonkades.fletch.security.XmlSecurityTestSuite.TEXT;
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static javax.xml.XMLConstants.*;
-import static org.junit.jupiter.api.Assertions.*;
+import static javax.xml.XMLConstants.ACCESS_EXTERNAL_DTD;
+import static javax.xml.XMLConstants.ACCESS_EXTERNAL_SCHEMA;
+import static javax.xml.XMLConstants.ACCESS_EXTERNAL_STYLESHEET;
+import static javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING;
+import static javax.xml.XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
+import static javax.xml.XMLConstants.W3C_XML_SCHEMA_NS_URI;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PipelineChecks {
     private static final String RESOURCE = "urn:fixture:blocked";
@@ -69,7 +81,8 @@ class PipelineChecks {
         return new StreamSource(new StringReader(xml), "urn:fixture:input");
     }
 
-    private static final class Blocked extends RuntimeException {}
+    private static final class Blocked extends RuntimeException {
+    }
 
     private SchemaFactory schemas() throws Exception {
         var factory = SchemaFactory.newDefaultInstance();
@@ -84,8 +97,12 @@ class PipelineChecks {
     }
 
     private Schema pinned(String text) throws Exception {
-        if (!XSD.equals(text) && !SECOND.equals(text)) throw new Blocked();
-        if (!cache.containsKey(text)) cache.put(text, schemas().newSchema(source(text)));
+        if (!XSD.equals(text) && !SECOND.equals(text)) {
+            throw new Blocked();
+        }
+        if (!cache.containsKey(text)) {
+            cache.put(text, schemas().newSchema(source(text)));
+        }
         return cache.get(text);
     }
 
@@ -140,14 +157,20 @@ class PipelineChecks {
         validator(schema).validate(new DOMSource(input), result);
         var augmented = (Document) result.getNode();
         assertEquals("reader", augmented.getElementsByTagName("role").item(0).getTextContent());
-        String rawRole = Xml.extract(xml.getBytes(UTF_8), LIMITS, d -> d.child("order", r -> r.value("role", String.class)));
+        String rawRole = Xml.extract(
+                xml.getBytes(UTF_8),
+                LIMITS,
+                d -> d.child("order", r -> r.value("role", String.class))
+        );
         assertNull(rawRole, "Reparsing original bytes must never imply a schema-provided permission");
     }
 
     @Test
     void instanceHintCannotChooseSchemaOrRedirectSelection() throws Exception {
-        String xml = GOOD.replace("<order>", "<order xmlns:xsi='" + W3C_XML_SCHEMA_INSTANCE_NS_URI
-                + "' xsi:noNamespaceSchemaLocation='" + RESOURCE + "'>");
+        String xml = GOOD.replace(
+                "<order>", "<order xmlns:xsi='" + W3C_XML_SCHEMA_INSTANCE_NS_URI
+                        + "' xsi:noNamespaceSchemaLocation='" + RESOURCE + "'>"
+        );
         var schema = pinned(XSD);
         var validated = validate(xml, schema);
         String id = Xml.extract(xml.getBytes(UTF_8), LIMITS, d -> d.child("order", r -> r.value("id", String.class)));
@@ -161,8 +184,10 @@ class PipelineChecks {
     @ValueSource(strings = {"include", "import"})
     void schemaCompilerStopsAtFirstExternalReference(String directive) throws Exception {
         String namespace = directive.equals("import") ? " namespace='urn:other'" : "";
-        String xsd = XSD.replace("<xs:element name=\"order\">", "<xs:" + directive + namespace
-                + " schemaLocation='" + RESOURCE + "'/><xs:element name=\"order\">");
+        String xsd = XSD.replace(
+                "<xs:element name=\"order\">", "<xs:" + directive + namespace
+                        + " schemaLocation='" + RESOURCE + "'/><xs:element name=\"order\">"
+        );
         var factory = schemas();
         assertThrows(Blocked.class, () -> factory.newSchema(source(xsd)));
         assertEquals(List.of(RESOURCE), attempts);
@@ -192,8 +217,10 @@ class PipelineChecks {
         assertTrue(cache.isEmpty());
         var schema = pinned(XSD);
         String large = GOOD.replace(">A<", ">" + "A".repeat(TEXT + 1) + "<");
-        assertEquals(XmlException.Reason.LIMIT_EXCEEDED,
-                assertThrows(XmlException.class, () -> validate(large, schema)).reason());
+        assertEquals(
+                XmlException.Reason.LIMIT_EXCEEDED,
+                assertThrows(XmlException.class, () -> validate(large, schema)).reason()
+        );
     }
 
     private TransformerFactory transformers() throws Exception {
@@ -225,7 +252,10 @@ class PipelineChecks {
         var transformer = factory.newTransformer(source(stylesheet));
         transformer.setURIResolver(factory.getURIResolver());
         var input = new DOMSource(dom(GOOD));
-        assertThrows(TransformerException.class, () -> transformer.transform(input, new StreamResult(new StringWriter())));
+        assertThrows(
+                TransformerException.class,
+                () -> transformer.transform(input, new StreamResult(new StringWriter()))
+        );
         assertEquals(List.of(RESOURCE), attempts);
     }
 
@@ -233,19 +263,28 @@ class PipelineChecks {
         final StringBuilder value = new StringBuilder();
         boolean exceeded;
 
-        @Override public void write(char[] c, int off, int len) throws IOException {
+        @Override
+        public void write(char[] c, int off, int len) throws IOException {
             if (len > TEXT - value.length()) {
                 exceeded = true;
                 throw new IOException("Output budget exceeded");
             }
             value.append(c, off, len);
         }
-        @Override public void flush() {}
-        @Override public void close() {}
+
+        @Override
+        public void flush() {
+        }
+
+        @Override
+        public void close() {
+        }
     }
 
     private void transform(String style, String xml, Output output) throws Exception {
-        if (!COPY.equals(style) && !DOUBLE.equals(style)) throw new Blocked();
+        if (!COPY.equals(style) && !DOUBLE.equals(style)) {
+            throw new Blocked();
+        }
         Xml.validate(xml.getBytes(UTF_8), LIMITS);
         var factory = transformers();
         var transformer = factory.newTransformer(source(style));
@@ -259,9 +298,11 @@ class PipelineChecks {
         assertFalse(factory.getFeature("http://www.oracle.com/xml/jaxp/properties/enableExtensionFunctions"));
         assertEquals("", factory.getAttribute(ACCESS_EXTERNAL_STYLESHEET));
         assertEquals("", factory.getAttribute(ACCESS_EXTERNAL_DTD));
-        for (String instruction : List.of("<xsl:apply-templates select='/'/>",
+        for (String instruction : List.of(
+                "<xsl:apply-templates select='/'/>",
                 "<xsl:value-of xmlns:f='urn:fixture:extension' select='f:inert()'/>",
-                "<xsl:value-of select='/order/id' disable-output-escaping='yes'/>")) {
+                "<xsl:value-of select='/order/id' disable-output-escaping='yes'/>"
+        )) {
             assertThrows(Blocked.class, () -> transform(STYLE.formatted("", instruction), GOOD, new Output()));
         }
     }
@@ -269,8 +310,10 @@ class PipelineChecks {
     @Test
     void escapedOutputRemainsTextAndStylesheetHintIsInert() throws Exception {
         var output = new Output();
-        transform(COPY, "<?xml-stylesheet href='urn:fixture:other'?>"
-                + "<order><id>&lt;extra/&gt;</id></order>", output);
+        transform(
+                COPY, "<?xml-stylesheet href='urn:fixture:other'?>"
+                        + "<order><id>&lt;extra/&gt;</id></order>", output
+        );
         var out = dom(output.value.toString()).getDocumentElement();
         assertEquals("out", out.getTagName());
         assertEquals("<extra/>", out.getTextContent());
@@ -292,10 +335,16 @@ class PipelineChecks {
         var guard = new ParserChecks.Guard();
         var validator = validator(pinned(XSD));
         var transformer = transformers().newTransformer(source(COPY));
-        var validationInput = new SAXSource(ParserChecks.strictReader(guard), new InputSource(new StringReader(ENTITY)));
+        var validationInput = new SAXSource(
+                ParserChecks.strictReader(guard),
+                new InputSource(new StringReader(ENTITY))
+        );
         var transformInput = new SAXSource(ParserChecks.strictReader(guard), new InputSource(new StringReader(ENTITY)));
         assertThrows(SAXParseException.class, () -> validator.validate(validationInput));
-        assertThrows(TransformerException.class, () -> transformer.transform(transformInput, new StreamResult(new Output())));
+        assertThrows(
+                TransformerException.class,
+                () -> transformer.transform(transformInput, new StreamResult(new Output()))
+        );
         assertTrue(guard.attempts.isEmpty());
         assertTrue(attempts.isEmpty());
     }
@@ -303,10 +352,14 @@ class PipelineChecks {
     @Test
     void validationAndTransformationRejectDtdAtInputGate() throws Exception {
         var schema = pinned(XSD);
-        assertEquals(XmlException.Reason.FORBIDDEN_FEATURE,
-                assertThrows(XmlException.class, () -> validate(ENTITY, schema)).reason());
-        assertEquals(XmlException.Reason.FORBIDDEN_FEATURE,
-                assertThrows(XmlException.class, () -> transform(COPY, ENTITY, new Output())).reason());
+        assertEquals(
+                XmlException.Reason.FORBIDDEN_FEATURE,
+                assertThrows(XmlException.class, () -> validate(ENTITY, schema)).reason()
+        );
+        assertEquals(
+                XmlException.Reason.FORBIDDEN_FEATURE,
+                assertThrows(XmlException.class, () -> transform(COPY, ENTITY, new Output())).reason()
+        );
         assertEquals(List.of(), attempts);
     }
 }

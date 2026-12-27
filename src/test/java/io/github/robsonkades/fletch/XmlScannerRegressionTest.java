@@ -12,14 +12,16 @@
  */
 package io.github.robsonkades.fletch;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
-
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class XmlScannerRegressionTest {
 
@@ -102,16 +104,20 @@ class XmlScannerRegressionTest {
     void leafEndTagsMustMatchBeyondTheFirstSixteenBytes() {
         final String xml = "<r><" + LONG_NAME + ">ok</abcdefghijklmnopB></r>";
         assertThrows(XmlException.class, () -> Xml.extract(xml, mapping("/r/" + LONG_NAME)));
-        assertThrows(XmlException.class,
-                () -> Xml.extract(xml, d -> d.child("r", r -> r.value(LONG_NAME, String.class))));
+        assertThrows(
+                XmlException.class,
+                () -> Xml.extract(xml, d -> d.child("r", r -> r.value(LONG_NAME, String.class)))
+        );
     }
 
     @Test
     void containerEndTagsMustMatchBeyondTheFirstSixteenBytes() {
         final String xml = "<" + LONG_NAME + "><v>ok</v></abcdefghijklmnopB>";
         assertThrows(XmlException.class, () -> Xml.extract(xml, mapping("/" + LONG_NAME + "/v")));
-        assertThrows(XmlException.class,
-                () -> Xml.extract(xml, d -> d.child(LONG_NAME, r -> r.value("v", String.class))));
+        assertThrows(
+                XmlException.class,
+                () -> Xml.extract(xml, d -> d.child(LONG_NAME, r -> r.value("v", String.class)))
+        );
     }
 
     @Test
@@ -123,8 +129,10 @@ class XmlScannerRegressionTest {
         for (int seed = 0; seed < 20; seed++) {
             final int s = seed;
             assertEquals("ok", new XmlMappingEngine<>(plan, 16).extract(new XmlMappingTest.Drip(good, s)));
-            assertThrows(XmlException.class,
-                    () -> new XmlMappingEngine<>(plan, 16).extract(new XmlMappingTest.Drip(bad, s)), "seed " + s);
+            assertThrows(
+                    XmlException.class,
+                    () -> new XmlMappingEngine<>(plan, 16).extract(new XmlMappingTest.Drip(bad, s)), "seed " + s
+            );
         }
     }
 
@@ -150,7 +158,8 @@ class XmlScannerRegressionTest {
     void commentsSurviveOneByteReadsAcrossTinyWindows() {
         final byte[] xml = bytes("<r>" + " ".repeat(503) + "<!----><v>ok</v></r>");
         final ByteArrayInputStream drip = new ByteArrayInputStream(xml) {
-            @Override public synchronized int read(byte[] b, int off, int len) {
+            @Override
+            public synchronized int read(byte[] b, int off, int len) {
                 return super.read(b, off, Math.min(1, len));
             }
         };
@@ -185,8 +194,10 @@ class XmlScannerRegressionTest {
                 .attr("/r@a", (d, v) -> fail("oversized attribute must not reach a binding"))
                 .build(d -> null);
         assertThrows(XmlException.class, () -> Xml.extract(xml, plan));
-        assertThrows(XmlException.class,
-                () -> Xml.extract(xml, d -> d.child("r", r -> r.attribute("a", String.class))));
+        assertThrows(
+                XmlException.class,
+                () -> Xml.extract(xml, d -> d.child("r", r -> r.attribute("a", String.class)))
+        );
     }
 
     @ParameterizedTest
@@ -209,8 +220,10 @@ class XmlScannerRegressionTest {
             final byte[] xml = frame("<r><v>", value, "</v></r>");
             assertThrows(XmlException.class, () -> Xml.extract(xml, mapping("/r/v")));
             assertThrows(XmlException.class, () -> Xml.extract(xml, VALUE));
-            assertThrows(XmlException.class,
-                    () -> Xml.extract(new ByteArrayInputStream(xml), mapping("/r/v")));
+            assertThrows(
+                    XmlException.class,
+                    () -> Xml.extract(new ByteArrayInputStream(xml), mapping("/r/v"))
+            );
         }
     }
 
@@ -221,8 +234,10 @@ class XmlScannerRegressionTest {
         final XmlMapping<String> plan = Xml.mapping(() -> new String[1])
                 .attr("/r@a", (d, v) -> d[0] = v.asString()).build(d -> d[0]);
         assertThrows(XmlException.class, () -> Xml.extract(attr, plan));
-        assertThrows(XmlException.class,
-                () -> Xml.extract(attr, d -> d.child("r", r -> r.attribute("a", String.class))));
+        assertThrows(
+                XmlException.class,
+                () -> Xml.extract(attr, d -> d.child("r", r -> r.attribute("a", String.class)))
+        );
         final byte[] cdata = frame("<r><v><![CDATA[", malformed, "]]></v></r>");
         assertThrows(XmlException.class, () -> Xml.extract(cdata, mapping("/r/v")));
     }
@@ -250,7 +265,9 @@ class XmlScannerRegressionTest {
     @Test
     void attributeCountIsBoundedBeforeDuplicateChecksGrowWithoutLimit() {
         final StringBuilder tag = new StringBuilder("<r");
-        for (int i = 0; i < ByteScanner.MAX_ATTRIBUTES; i++) tag.append(" a").append(i).append("=\"x\"");
+        for (int i = 0; i < ByteScanner.MAX_ATTRIBUTES; i++) {
+            tag.append(" a").append(i).append("=\"x\"");
+        }
         final XmlMapping<String> plan = mapping("/r/v");
         assertEquals("ok", Xml.extract(tag + "><v>ok</v></r>", plan));
         final byte[] oversized = bytes(tag + " extra=\"x\"><v>ok</v></r>");

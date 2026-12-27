@@ -11,6 +11,10 @@
  */
 package io.github.robsonkades.fletch;
 
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.util.concurrent.TimeUnit;
+
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
 import org.openjdk.jmh.annotations.Fork;
@@ -22,10 +26,6 @@ import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Warmup;
-
-import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
-import java.util.concurrent.TimeUnit;
 
 /**
  * One operation extracts one small document and returns the converted value
@@ -43,35 +43,60 @@ import java.util.concurrent.TimeUnit;
 public class ValueApiBenchmark {
     static final int VARIANTS = 64;
 
-    public record Read<T>(T value, String tail) {}
+    public record Read<T>(T value, String tail) {
+    }
 
-    private static final XmlExtractor<Read<Integer>> NATIVE_INTEGER = root -> root.child("r", c ->
-            new Read<>(c.value("value", Integer.class), c.value("tail", String.class)));
+    private static final XmlExtractor<Read<Integer>> NATIVE_INTEGER = root -> root.child(
+            "r", c ->
+                    new Read<>(c.value("value", Integer.class), c.value("tail", String.class))
+    );
 
-    private static final XmlExtractor<Read<Integer>> CUSTOM_INTEGER = root -> root.child("r", c ->
-            new Read<>(c.valueWith("value", Integer::valueOf), c.value("tail", String.class)));
+    private static final XmlExtractor<Read<Integer>> CUSTOM_INTEGER = root -> root.child(
+            "r", c ->
+                    new Read<>(c.valueWith("value", Integer::valueOf), c.value("tail", String.class))
+    );
 
-    private static final XmlExtractor<Read<Integer>> EXISTS_THEN_INTEGER = root -> root.child("r", c -> {
-        final Integer value = c.exists("value") ? c.value("value", Integer.class) : null;
-        return new Read<>(value, c.value("tail", String.class));
-    });
+    private static final XmlExtractor<Read<Integer>> EXISTS_THEN_INTEGER = root -> root.child(
+            "r", c -> {
+                final Integer value = c.exists("value") ? c.value("value", Integer.class) : null;
+                return new Read<>(value, c.value("tail", String.class));
+            }
+    );
 
-    private static final XmlExtractor<Read<Integer>> MANUAL_INTEGER_FALLBACK = root -> root.child("r", c -> {
-        final String text = c.value("value", String.class);
-        final Integer value = text == null ? Integer.valueOf(-1) : Integer.valueOf(text);
-        return new Read<>(value, c.value("tail", String.class));
-    });
+    private static final XmlExtractor<Read<Integer>> MANUAL_INTEGER_FALLBACK = root -> root.child(
+            "r", c -> {
+                final String text = c.value("value", String.class);
+                final Integer value = text == null ? Integer.valueOf(-1) : Integer.valueOf(text);
+                return new Read<>(value, c.value("tail", String.class));
+            }
+    );
 
-    private static final XmlExtractor<Read<Integer>> CUSTOM_INTEGER_FALLBACK = root -> root.child("r", c ->
-            new Read<>(c.valueWith("value", Integer::valueOf, () -> -1), c.value("tail", String.class)));
+    private static final XmlExtractor<Read<Integer>> CUSTOM_INTEGER_FALLBACK = root -> root.child(
+            "r", c ->
+                    new Read<>(c.valueWith("value", Integer::valueOf, () -> -1), c.value("tail", String.class))
+    );
 
-    private static final XmlExtractor<Read<LocalDate>> MANUAL_DATE = root -> root.child("r", c -> {
-        final String text = c.value("value", String.class);
-        return new Read<>(text == null ? null : LocalDate.parse(text), c.value("tail", String.class));
-    });
+    private static final XmlExtractor<Read<LocalDate>> MANUAL_DATE = root -> root.child(
+            "r", c -> {
+                final String text = c.value("value", String.class);
+                return new Read<>(text == null ? null : LocalDate.parse(text), c.value("tail", String.class));
+            }
+    );
 
-    private static final XmlExtractor<Read<LocalDate>> TYPED_DATE = root -> root.child("r", c ->
-            new Read<>(c.value("value", LocalDate.class), c.value("tail", String.class)));
+    private static final XmlExtractor<Read<LocalDate>> TYPED_DATE = root -> root.child(
+            "r", c ->
+                    new Read<>(c.value("value", LocalDate.class), c.value("tail", String.class))
+    );
+
+    private static final class DateDraft {
+        LocalDate date;
+        String tail;
+    }
+
+    private static final XmlMapping<Read<LocalDate>> DATE_MAPPING = Xml.mapping(DateDraft::new)
+            .text("/r/value", (d, v) -> d.date = v.as(LocalDate.class))
+            .text("/r/tail", (d, v) -> d.tail = v.asString())
+            .build(d -> new Read<>(d.date, d.tail));
 
     @Param({"50", "100"})
     public int presentPercent;
@@ -94,6 +119,9 @@ public class ValueApiBenchmark {
             integers[i] = document(i, present ? Integer.toString(1000 + i * 31) : null);
             dates[i] = document(i, present ? LocalDate.of(2026, 9, 1).plusDays(i).toString() : null);
             extendedDates[i] = document(i, present ? LocalDate.of(12026, 9, 1).plusDays(i).toString() : null);
+            if (!Xml.extract(dates[i], MANUAL_DATE).equals(Xml.extract(dates[i], DATE_MAPPING))) {
+                throw new IllegalStateException("Mapping date result differs from the JDK parser");
+            }
         }
         position = 0;
     }
@@ -142,6 +170,11 @@ public class ValueApiBenchmark {
     @Benchmark
     public Read<LocalDate> typedDate() {
         return Xml.extract(dates[next()], TYPED_DATE);
+    }
+
+    @Benchmark
+    public Read<LocalDate> mappingDate() {
+        return Xml.extract(dates[next()], DATE_MAPPING);
     }
 
     @Benchmark
